@@ -1,0 +1,147 @@
+# backend/app/services/pdf_service.py
+import json
+from google import genai
+from google.genai import types
+from app.core.config import settings
+
+gemini_client = genai.Client(api_key=settings.GEMINI_API_KEY)
+
+ALLOWED_CATEGORIES = [
+    "Salary & Income",
+    "Housing",
+    "Groceries",
+    "Food & Dining",
+    "Transportation",
+    "Utilities & Bills",
+    "Shopping",
+    "Entertainment",
+    "Subscriptions",
+    "Healthcare",
+    "Debt & EMI",
+    "Transfers & Savings",
+    "Other",
+]
+
+
+def validate_pdf_bytes(pdf_bytes: bytes) -> None:
+    if not pdf_bytes or len(pdf_bytes) < 100:
+        raise ValueError("The uploaded file appears to be empty.")
+    if len(pdf_bytes) > 10 * 1024 * 1024:
+        raise ValueError("PDF exceeds the 10 MB limit. Upload a recent 1–3 month statement.")
+    if not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
+        raise ValueError("This file is not a valid PDF document.")
+    if b"/Encrypt" in pdf_bytes:
+        raise ValueError(
+            "This bank statement is password-protected. Unlock/export an unprotected PDF copy and try again."
+        )
+
+
+def parse_bank_statement_pdf(pdf_bytes: bytes) -> dict:
+    validate_pdf_bytes(pdf_bytes)
+
+    prompt = f"""Analyze this bank statement PDF carefully.
+If this document is NOT a bank statement or financial transaction statement (or contains no readable transactions), return:
+{{"is_valid_statement": false, "error_reason": "Clear explanation of why it could not be processed."}}
+
+Otherwise, extract all transactions (up to 120 most recent) and return STRICT JSON matching this exact structure:
+{{
+  "is_valid_statement": true,
+  "bank_name": "Detected bank name or Unknown",
+  "statement_period": "e.g., Nov 2026 - Dec 2026",
+  "currency": "INR or USD or detected 3-letter ISO code",
+  "transactions": [
+    {{
+      "txn_date": "YYYY-MM-DD",
+      "description": "Clean merchant or transfer name",
+      "amount": 1250.50,
+      "type": "income or expense",
+      "category": "One of {ALLOWED_CATEGORIES}",
+      "is_recurring": true or false
+    }}
+  ]
+}}
+
+Rules:
+- Credits/deposits/salaries are type "income". Debits/withdrawals/payments are type "expense".
+- Amounts must always be positive numbers.
+- Mark `is_recurring: true` for rent, Netflix/Spotify/Apple/YouTube/cloud subscriptions, internet/phone bills, gym, insurance, or EMIs.
+- Never invent transactions not present in the PDF."""
+
+    response = gemini_client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=[
+            types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.1,
+        ),
+    )
+
+    data = json.loads(response.text or "{}")
+    if not data.get("is_valid_statement", False):
+        raise ValueError(
+            data.get("error_reason")
+            or "Could not find readable bank transactions in this PDF. Try a standard digital bank statement."
+        )
+
+    cleaned_txns = []
+    total_income = 0.0
+    total_expenses = 0.0
+    category_totals: dict[str, float] = {}
+    recurring_count = 0
+
+    for idx, t in enumerate(data.get("transactions", [])):
+        try:
+            amount = round(abs(float(t.get("amount", 0))), 2)
+        except (TypeError, ValueError):
+            continue
+        if amount <= 0:
+            continue
+
+        txn_type = "income" if str(t.get("type", "")).lower() == "income" else "expense"
+        category = t.get("category") if t.get("category") in ALLOWED_CATEGORIES else "Other"
+        is_recurring = bool(t.get("is_recurring", False))
+
+        if txn_type == "income":
+            total_income += amount
+        else:
+            total_expenses += amount
+            category_totals[category] = round(category_totals.get(category, 0.0) + amount, 2)
+
+        if is_recurring:
+            recurring_count += 1
+
+        cleaned_txns.append(
+            {
+                "temp_id": f"stmt_{idx}",
+                "txn_date": str(t.get("txn_date", ""))[:10] or "2026-12-01",
+                "description": str(t.get("description", "Transaction"))[:120],
+                "amount": amount,
+                "type": txn_type,
+                "category": category,
+                "is_recurring": is_recurring,
+            }
+        )
+
+    if not cleaned_txns:
+        raise ValueError("No valid transactions were extracted from this PDF.")
+
+    top_category = max(category_totals, key=category_totals.get) if category_totals else "Other"
+
+    return {
+        "bank_name": data.get("bank_name", "Bank Statement"),
+        "statement_period": data.get("statement_period", "Recent Period"),
+        "currency": data.get("currency", "INR"),
+        "summary": {
+            "total_income": round(total_income, 2),
+            "total_expenses": round(total_expenses, 2),
+            "net_cashflow": round(total_income - total_expenses, 2),
+            "transaction_count": len(cleaned_txns),
+            "recurring_count": recurring_count,
+            "top_expense_category": top_category,
+            "category_breakdown": category_totals,
+        },
+        "transactions": cleaned_txns,
+    }
