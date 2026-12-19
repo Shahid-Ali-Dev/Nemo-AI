@@ -48,7 +48,7 @@ function GoogleLogo({ size = 18 }: { size?: number }) {
 interface Props {
   label?: string;
   disabled?: boolean;
-  onSuccess: (user: User) => Promise<void> | void;
+  onSuccess: (user: User, meta?: { linkedGuest?: boolean; alreadyExists?: boolean }) => Promise<void> | void;
   onError: (message: string) => void;
 }
 
@@ -75,7 +75,12 @@ function ConfiguredGoogleButton({ label, disabled, onSuccess, onError }: Props) 
       }
       setBusy(true);
       loginWithGoogle({ id_token: idToken || undefined, access_token: accessToken || undefined })
-        .then((user) => onSuccess(user))
+        .then((res) =>
+          onSuccess(res.user, {
+            linkedGuest: res.linkedGuest,
+            alreadyExists: res.alreadyExists,
+          })
+        )
         .catch((err: any) => onError(err?.message || 'Google sign-in failed.'))
         .finally(() => setBusy(false));
     } else if (response.type === 'error') {

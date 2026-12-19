@@ -17,6 +17,12 @@ async def init_db() -> None:
     async with pool.acquire() as conn:
         await conn.execute(
             """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
+            """
+        )
+        await conn.execute(
+            """
             ALTER TABLE chat_messages
             ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
             """

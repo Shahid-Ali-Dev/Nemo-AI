@@ -144,7 +144,7 @@ async def update_profile(
                 """
                 UPDATE users SET full_name = $2, currency = $3, updated_at = NOW()
                 WHERE id = $1
-                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step
+                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
                 """,
                 user_id,
                 payload.full_name.strip(),
@@ -161,6 +161,7 @@ async def update_profile(
             "currency": row["currency"],
             "onboarding_completed": row["onboarding_completed"],
             "onboarding_step": row["onboarding_step"],
+            "is_guest": bool(row["is_guest"]),
         }
     }
 

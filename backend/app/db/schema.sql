@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
     currency TEXT NOT NULL DEFAULT 'INR',
     onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE,
     onboarding_step INT NOT NULL DEFAULT 0,
+    is_guest BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

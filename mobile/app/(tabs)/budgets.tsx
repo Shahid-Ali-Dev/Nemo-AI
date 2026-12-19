@@ -88,6 +88,12 @@ export default function BudgetsScreen() {
   const [smartLoading, setSmartLoading] = useState(false);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<{
+    kind: 'budget' | 'goal';
+    id: string;
+    label: string;
+  } | null>(null);
+  const [confirmItemOpen, setConfirmItemOpen] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -299,7 +305,7 @@ export default function BudgetsScreen() {
 
         {celebrateMsg ? (
           <View style={styles.celebrateBanner}>
-            <NemoMascot mood="happy" size={62} showPulse showEffects />
+            <NemoMascot mood="happy" size={62} showPulse showEffects darkSurface={isDark} />
             <View style={{ flex: 1 }}>
               <Text style={styles.celebrateTitle}>Goal Milestone Reached!</Text>
               <Text style={styles.celebrateSub}>{celebrateMsg}</Text>
@@ -449,7 +455,13 @@ export default function BudgetsScreen() {
                       {Math.round(b.percent_used)}%
                     </Text>
                   </View>
-                  <Pressable onPress={() => deleteBudget(b.id)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => {
+                      setConfirmDeleteItem({ kind: 'budget', id: b.id, label: `${b.category} budget` });
+                      setConfirmItemOpen(true);
+                    }}
+                    hitSlop={8}
+                  >
                     <Trash2 size={15} color={colors.textMuted} />
                   </Pressable>
                 </View>
@@ -510,7 +522,13 @@ export default function BudgetsScreen() {
                   <Pressable onPress={() => openEditGoal(g)} hitSlop={8}>
                     <Edit3 size={15} color={colors.textSecondary} />
                   </Pressable>
-                  <Pressable onPress={() => deleteGoal(g.id)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => {
+                      setConfirmDeleteItem({ kind: 'goal', id: g.id, label: g.name });
+                      setConfirmItemOpen(true);
+                    }}
+                    hitSlop={8}
+                  >
                     <Trash2 size={15} color={colors.textMuted} />
                   </Pressable>
                 </View>
@@ -743,6 +761,45 @@ export default function BudgetsScreen() {
           showToast(`Applied ${updates.length} simulated budget${updates.length > 1 ? 's' : ''}!`);
         }}
       />
+
+      {/* Confirm Delete Budget / Goal Modal */}
+      <Modal
+        visible={confirmItemOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmItemOpen(false)}
+      >
+        <View style={styles.dialogBackdrop}>
+          <View style={styles.dialog}>
+            <Text style={styles.modalTitle}>
+              Delete {confirmDeleteItem?.kind === 'goal' ? 'Savings Goal' : 'Budget'}?
+            </Text>
+            <Text style={styles.emptyText}>
+              Remove "{confirmDeleteItem?.label || ''}"? Your recorded transactions will not be deleted.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => setConfirmItemOpen(false)}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700' }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.danger, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => {
+                  const target = confirmDeleteItem;
+                  setConfirmItemOpen(false);
+                  if (!target) return;
+                  if (target.kind === 'budget') deleteBudget(target.id);
+                  else deleteGoal(target.id);
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Delete</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

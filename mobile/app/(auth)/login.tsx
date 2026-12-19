@@ -24,6 +24,7 @@ export default function LoginScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const login = useAuthStore((s) => s.login);
+  const loginAsGuest = useAuthStore((s) => s.loginAsGuest);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -36,14 +37,10 @@ export default function LoginScreen() {
     setError('');
     try {
       setDemoLoading(true);
-      const user = await login('demo@nemoai.app', 'nemo1234');
+      const user = await loginAsGuest({ seedDemo: true });
       router.replace(user.onboarding_completed ? '/(tabs)/home' : '/(onboarding)');
     } catch (err: any) {
-      setError(
-        err?.status === 401
-          ? 'Demo account is not seeded yet. Run backend/scripts/seed_demo.py or create a new account.'
-          : err.message || 'Could not load demo account.'
-      );
+      setError(err?.message || 'Could not start guest demo account. Make sure the Nemo server is running.');
     } finally {
       setDemoLoading(false);
     }
@@ -180,10 +177,13 @@ export default function LoginScreen() {
               ) : (
                 <>
                   <Play size={13} color={colors.primary} fill={colors.primary} />
-                  <Text style={[styles.demoBtnText, { color: colors.primaryDark }]}>Explore Demo Account</Text>
+                  <Text style={[styles.demoBtnText, { color: colors.primaryDark }]}>Continue as Guest (Demo)</Text>
                 </>
               )}
             </Pressable>
+            <Text style={{ fontSize: 11, color: colors.textMuted, textAlign: 'center', marginTop: 2 }}>
+              Creates an instant local demo account. Connect Google later to sync.
+            </Text>
           </View>
 
           <Pressable onPress={() => router.replace('/(auth)/signup')} style={styles.switchBtn}>
@@ -191,6 +191,24 @@ export default function LoginScreen() {
               New to Nemo? <Text style={[styles.link, { color: colors.primary }]}>Create account</Text>
             </Text>
           </Pressable>
+
+          <Text style={{ fontSize: 11, color: colors.textMuted, textAlign: 'center', lineHeight: 16 }}>
+            By continuing, you agree to our{' '}
+            <Text
+              style={{ color: colors.primary, fontWeight: '700' }}
+              onPress={() => router.push({ pathname: '/legal', params: { tab: 'terms' } } as any)}
+            >
+              Terms
+            </Text>{' '}
+            &{' '}
+            <Text
+              style={{ color: colors.primary, fontWeight: '700' }}
+              onPress={() => router.push({ pathname: '/legal', params: { tab: 'privacy' } } as any)}
+            >
+              Privacy Policy
+            </Text>
+            .
+          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

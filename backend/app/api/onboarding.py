@@ -229,7 +229,7 @@ async def save_onboarding(
                 )
 
         user = await conn.fetchrow(
-            "SELECT id, email, full_name, currency, onboarding_completed, onboarding_step FROM users WHERE id = $1",
+            "SELECT id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest FROM users WHERE id = $1",
             user_id,
         )
 
@@ -242,6 +242,7 @@ async def save_onboarding(
             "currency": user["currency"],
             "onboarding_completed": user["onboarding_completed"],
             "onboarding_step": user["onboarding_step"],
+            "is_guest": bool(user["is_guest"]),
         },
     }
 

@@ -7,7 +7,9 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://nemo-ai-8u4a.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://nemo-ai-8u4a.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "811432147318-mqukv8a5g2j0g7lr6apmhfk8fm0qh16p.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "811432147318-dpbcfs317vis5fsspps55n8vnb4i0v60.apps.googleusercontent.com"
       }
     }
   }

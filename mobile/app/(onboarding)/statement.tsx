@@ -33,6 +33,7 @@ import {
 } from 'lucide-react-native';
 import { NemoMascot } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
+import { DocumentScanPreview } from '../../src/components/DocumentScanPreview';
 import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
@@ -226,8 +227,15 @@ export default function BankStatementScreen() {
   const loadSampleStatement = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setError('');
+    setResult(null);
+    setSelectedFile({
+      name: 'demo-bank-statement.pdf',
+      uri: '',
+      size: 184320,
+    });
     setLoading(true);
-    setStatusLabel('Loading sample statement...');
+    setParseStage(1);
+    setStatusLabel('Validating statement format...');
     const today = new Date();
     const ym = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
     const sampleTxns: ExtractedTransaction[] = [
@@ -255,12 +263,25 @@ export default function BankStatementScreen() {
       },
       transactions: sampleTxns,
     };
+    setTimeout(() => {
+      setParseStage(2);
+      setStatusLabel('Extracting dates, merchants & amounts...');
+    }, 650);
+    setTimeout(() => {
+      setParseStage(3);
+      setStatusLabel('Categorizing spend & recurring bills...');
+    }, 1350);
+    setTimeout(() => {
+      setParseStage(4);
+      setStatusLabel('Building your financial summary...');
+    }, 2050);
     setTimeout(async () => {
       await applyExtractedList(sample);
       setLoading(false);
       setStatusLabel('');
+      setParseStage(0);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    }, 450);
+    }, 2650);
   };
 
   const pickPdf = async () => {
@@ -341,7 +362,14 @@ export default function BankStatementScreen() {
 
   const connectSandboxBank = async () => {
     setError('');
+    setResult(null);
+    setSelectedFile({
+      name: 'plaid-sandbox-sync.pdf',
+      uri: '',
+      size: 98400,
+    });
     setLoading(true);
+    setParseStage(2);
     setStatusLabel('Connecting to First Platypus Bank via Plaid Sandbox...');
     try {
       const res = await fetch(`${API_BASE_URL}/api/bank/plaid-sandbox-sync`, { method: 'POST' });
@@ -500,73 +528,84 @@ export default function BankStatementScreen() {
         </View>
 
         {selectedFile ? (
-          <View style={[styles.previewCard, { backgroundColor: colors.surface, borderColor: result ? colors.success : colors.border }]}>
-            <View style={[styles.previewIconBox, { backgroundColor: result ? colors.successSoft : colors.primarySoft }]}>
-              <FileText size={22} color={result ? colors.success : colors.primary} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.fileName, { color: colors.heroDark }]} numberOfLines={1}>
-                {selectedFile.name}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                <Text style={[styles.fileMeta, { color: colors.textMuted }]}>
-                  {selectedFile.size ? `${(selectedFile.size / 1024).toFixed(1)} KB` : 'PDF Document'}
+          <View style={{ gap: 10 }}>
+            <DocumentScanPreview
+              fileName={selectedFile.name}
+              fileSize={selectedFile.size}
+              scanning={loading}
+              done={Boolean(result)}
+              stage={parseStage}
+              statusLabel={statusLabel}
+            />
+
+            <View style={[styles.previewCard, { backgroundColor: colors.surface, borderColor: result ? colors.success : colors.border }]}>
+              <View style={[styles.previewIconBox, { backgroundColor: result ? colors.successSoft : colors.primarySoft }]}>
+                <FileText size={22} color={result ? colors.success : colors.primary} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.fileName, { color: colors.heroDark }]} numberOfLines={1}>
+                  {selectedFile.name}
                 </Text>
-                <View style={[styles.pdfBadge, { backgroundColor: result ? colors.successSoft : colors.surfaceMuted }]}>
-                  <Text style={[styles.pdfBadgeText, { color: result ? colors.success : colors.primary }]}>
-                    {result
-                      ? result.document?.storage === 'cloudinary'
-                        ? 'CLOUD SAVED'
-                        : 'ANALYZED'
-                      : 'READY'}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                  <Text style={[styles.fileMeta, { color: colors.textMuted }]}>
+                    {selectedFile.size ? `${(selectedFile.size / 1024).toFixed(1)} KB` : 'PDF Document'}
                   </Text>
+                  <View style={[styles.pdfBadge, { backgroundColor: result ? colors.successSoft : colors.surfaceMuted }]}>
+                    <Text style={[styles.pdfBadgeText, { color: result ? colors.success : colors.primary }]}>
+                      {result
+                        ? result.document?.storage === 'cloudinary'
+                          ? 'CLOUD SAVED'
+                          : 'ANALYZED'
+                        : 'READY'}
+                    </Text>
+                  </View>
                 </View>
               </View>
-            </View>
-            {!result ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Pressable
-                  style={[styles.analyzeBtn, { backgroundColor: colors.primary }]}
-                  onPress={analyzePdf}
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <ActivityIndicator color={colors.onPrimary} size="small" />
-                  ) : (
-                    <Text style={[styles.analyzeBtnText, { color: colors.onPrimary }]}>Analyze</Text>
-                  )}
-                </Pressable>
-                {!loading ? (
+              {!result ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Pressable
-                    hitSlop={8}
-                    style={[styles.removeFileBtn, { backgroundColor: colors.surfaceMuted }]}
-                    onPress={() => {
-                      setSelectedFile(null);
-                      setError('');
-                    }}
+                    style={[styles.analyzeBtn, { backgroundColor: colors.primary }]}
+                    onPress={analyzePdf}
+                    disabled={loading}
                   >
-                    <X size={14} color={colors.textSecondary} />
+                    {loading ? (
+                      <ActivityIndicator color={colors.onPrimary} size="small" />
+                    ) : (
+                      <Text style={[styles.analyzeBtnText, { color: colors.onPrimary }]}>Scan with AI</Text>
+                    )}
                   </Pressable>
-                ) : null}
-              </View>
-            ) : result.document?.url ? (
-              <Pressable
-                style={[styles.analyzeBtn, { backgroundColor: colors.surfaceMuted }]}
-                onPress={() => {
-                  const u = result.document?.url;
-                  if (!u) return;
-                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                    window.open(u, '_blank', 'noopener,noreferrer');
-                  } else {
-                    Linking.openURL(u).catch(() => {});
-                  }
-                }}
-              >
-                <Text style={[styles.analyzeBtnText, { color: colors.heroDark }]}>View</Text>
-              </Pressable>
-            ) : (
-              <CheckCircle2 size={22} color={colors.success} />
-            )}
+                  {!loading ? (
+                    <Pressable
+                      hitSlop={8}
+                      style={[styles.removeFileBtn, { backgroundColor: colors.surfaceMuted }]}
+                      onPress={() => {
+                        setSelectedFile(null);
+                        setError('');
+                      }}
+                    >
+                      <X size={14} color={colors.textSecondary} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : result.document?.url ? (
+                <Pressable
+                  style={[styles.analyzeBtn, { backgroundColor: colors.surfaceMuted }]}
+                  onPress={() => {
+                    const u = result.document?.url;
+                    if (!u) return;
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.open(u, '_blank', 'noopener,noreferrer');
+                    } else {
+                      Linking.openURL(u).catch(() => {});
+                    }
+                  }}
+                >
+                  <Text style={[styles.analyzeBtnText, { color: colors.heroDark }]}>View</Text>
+                </Pressable>
+              ) : (
+                <CheckCircle2 size={22} color={colors.success} />
+              )}
+            </View>
           </View>
         ) : null}
 

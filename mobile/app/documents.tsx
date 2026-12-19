@@ -57,6 +57,8 @@ export default function SavedDocumentsScreen() {
   const [filter, setFilter] = useState<'all' | 'statement' | 'chat_receipt' | 'chat_document'>('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const [confirmDoc, setConfirmDoc] = useState<SavedDoc | null>(null);
+  const [confirmDocOpen, setConfirmDocOpen] = useState(false);
   const [error, setError] = useState('');
 
   const loadDocs = useCallback(async () => {
@@ -225,7 +227,10 @@ export default function SavedDocumentsScreen() {
                   <Pressable
                     hitSlop={8}
                     disabled={deletingId === doc.id}
-                    onPress={() => removeDoc(doc.id)}
+                    onPress={() => {
+                      setConfirmDoc(doc);
+                      setConfirmDocOpen(true);
+                    }}
                   >
                     <Trash2 size={16} color={colors.danger} />
                   </Pressable>
@@ -249,6 +254,40 @@ export default function SavedDocumentsScreen() {
           {previewImg ? (
             <Image source={{ uri: previewImg }} style={styles.fullImg} contentFit="contain" />
           ) : null}
+        </View>
+      </Modal>
+
+      <Modal
+        visible={confirmDocOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmDocOpen(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.backdropStrong, justifyContent: 'center', padding: Spacing.lg }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: 22, padding: 20, gap: 12, borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ fontSize: 17.5, fontWeight: '800', color: colors.heroDark }}>Delete document?</Text>
+            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.textSecondary }}>
+              Remove "{confirmDoc?.original_name || ''}" from your saved documents vault?
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 2 }}>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => setConfirmDocOpen(false)}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.danger, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => {
+                  const target = confirmDoc;
+                  setConfirmDocOpen(false);
+                  if (target) removeDoc(target.id);
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>Delete</Text>
+              </Pressable>
+            </View>
+          </View>
         </View>
       </Modal>
     </SafeAreaView>

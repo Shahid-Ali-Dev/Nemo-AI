@@ -117,6 +117,7 @@ export default function MoneyScreen() {
 
   // Delete Confirmation State
   const [confirmDelete, setConfirmDelete] = useState<TransactionItem | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Quick SMS / UPI Paste Parser State
   const [smsOpen, setSmsOpen] = useState(false);
@@ -317,7 +318,7 @@ export default function MoneyScreen() {
   const executeDelete = async () => {
     if (!confirmDelete) return;
     const id = confirmDelete.id;
-    setConfirmDelete(null);
+    setConfirmDeleteOpen(false);
     playFeedback('delete');
     try {
       await deleteTransaction(id);
@@ -771,7 +772,13 @@ export default function MoneyScreen() {
                         <Pressable onPress={() => openEditModal(t)} hitSlop={8}>
                           <Edit3 size={13} color={colors.textMuted} />
                         </Pressable>
-                        <Pressable onPress={() => setConfirmDelete(t)} hitSlop={8}>
+                        <Pressable
+                          onPress={() => {
+                            setConfirmDelete(t);
+                            setConfirmDeleteOpen(true);
+                          }}
+                          hitSlop={8}
+                        >
                           <Trash2 size={13} color={colors.danger} />
                         </Pressable>
                       </View>
@@ -962,20 +969,20 @@ export default function MoneyScreen() {
 
       {/* Delete Confirmation Modal */}
       <Modal
-        visible={confirmDelete !== null}
+        visible={confirmDeleteOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setConfirmDelete(null)}
+        onRequestClose={() => setConfirmDeleteOpen(false)}
       >
         <View style={styles.dialogBackdrop}>
           <View style={styles.dialog}>
             <Text style={styles.dialogTitle}>Delete transaction?</Text>
             <Text style={styles.dialogBody}>
-              Remove "{confirmDelete?.description || confirmDelete?.category}" (
+              Remove "{confirmDelete?.description || confirmDelete?.category || ''}" (
               {confirmDelete ? formatCurrency(confirmDelete.amount, currency) : ''}) from your history?
             </Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable style={styles.cancelBtn} onPress={() => setConfirmDelete(null)}>
+              <Pressable style={styles.cancelBtn} onPress={() => setConfirmDeleteOpen(false)}>
                 <Text style={styles.cancelBtnText}>Cancel</Text>
               </Pressable>
               <Pressable style={styles.dangerBtn} onPress={executeDelete}>

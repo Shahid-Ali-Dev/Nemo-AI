@@ -50,6 +50,7 @@ import {
 } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from '../../src/components/NemoMascot';
 import { MarkdownMessage } from '../../src/components/MarkdownMessage';
+import { DocumentScanPreview } from '../../src/components/DocumentScanPreview';
 import { VoiceWaveform } from '../../src/components/VoiceWaveform';
 import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
@@ -182,6 +183,7 @@ export default function NemoChatScreen() {
   // Attachment picker & preview state
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
   const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
+  const [scanningAttachment, setScanningAttachment] = useState<PendingAttachment | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   // Edit message, regenerate & rename session state
@@ -191,6 +193,8 @@ export default function NemoChatScreen() {
   const [editNewAttachment, setEditNewAttachment] = useState<PendingAttachment | null>(null);
   const [renamingSession, setRenamingSession] = useState<ChatSessionItem | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<ChatSessionItem | null>(null);
+  const [confirmSessionOpen, setConfirmSessionOpen] = useState(false);
 
   const focusInputAtEnd = (ref: React.RefObject<any>, text: string) => {
     const len = text.length;
@@ -241,7 +245,7 @@ export default function NemoChatScreen() {
       if (audioB64 === undefined) {
         const res = await apiRequest<{ audio_base64: string | null }>('/api/voice/tts', {
           method: 'POST',
-          body: JSON.stringify({ text: msg.content, voice: nemoVoice }),
+          body: JSON.stringify({ text: msg.content.slice(0, 7500), voice: nemoVoice }),
         }).catch(() => ({ audio_base64: null }));
         audioB64 = res.audio_base64;
         ttsCacheRef.current[`${msg.id}_${nemoVoice}`] = audioB64;
@@ -505,6 +509,7 @@ export default function NemoChatScreen() {
       setMood('concerned');
       setErrorMsg(err.message || 'Could not process voice message.');
     } finally {
+      setScanningAttachment(null);
       setSending(false);
     }
   };
@@ -557,6 +562,7 @@ export default function NemoChatScreen() {
     };
 
     setPendingAttachment(null);
+    setScanningAttachment(att);
     setInput('');
     setErrorMsg('');
     setSending(true);
@@ -608,6 +614,7 @@ export default function NemoChatScreen() {
       setErrorMsg(err.message || 'Could not upload or read that file.');
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
     } finally {
+      setScanningAttachment(null);
       setSending(false);
     }
   };
@@ -693,6 +700,7 @@ export default function NemoChatScreen() {
       setMood('concerned');
       setErrorMsg(err.message || 'Could not regenerate response.');
     } finally {
+      setScanningAttachment(null);
       setSending(false);
     }
   };
@@ -786,6 +794,7 @@ export default function NemoChatScreen() {
       setMood('concerned');
       setErrorMsg(err.message || 'Could not edit message.');
     } finally {
+      setScanningAttachment(null);
       setSending(false);
     }
   };
@@ -1134,13 +1143,31 @@ export default function NemoChatScreen() {
             showsVerticalScrollIndicator={false}
             ListFooterComponent={
               sending ? (
-                <View style={styles.thinkingRow}>
-                  <NemoMascot mood="thinking" size={34} showShadow={false} />
-                  <View style={styles.thinkingBubble}>
-                    <ActivityIndicator size="small" color={colors.primary} />
-                    <Text style={styles.thinkingText}>{THINKING_STEPS[thinkingStage]}</Text>
+                scanningAttachment ? (
+                  <View style={{ paddingVertical: 6 }}>
+                    <DocumentScanPreview
+                      compact
+                      fileName={scanningAttachment.name}
+                      fileSize={scanningAttachment.size}
+                      imageUri={
+                        scanningAttachment.mimeType.startsWith('image/')
+                          ? scanningAttachment.uri
+                          : undefined
+                      }
+                      scanning
+                      stage={Math.min(thinkingStage + 2, 4)}
+                      statusLabel={THINKING_STEPS[thinkingStage]}
+                    />
                   </View>
-                </View>
+                ) : (
+                  <View style={styles.thinkingRow}>
+                    <NemoMascot mood="thinking" size={34} showShadow={false} />
+                    <View style={styles.thinkingBubble}>
+                      <ActivityIndicator size="small" color={colors.primary} />
+                      <Text style={styles.thinkingText}>{THINKING_STEPS[thinkingStage]}</Text>
+                    </View>
+                  </View>
+                )
               ) : undefined
             }
           />
@@ -1579,13 +1606,55 @@ export default function NemoChatScreen() {
                     >
                       <Pencil size={15} color={colors.textSecondary} />
                     </Pressable>
-                    <Pressable onPress={() => removeSession(s.id)} style={{ padding: 6 }}>
+                    <Pressable
+                      onPress={() => {
+                        setConfirmDeleteSession(s);
+                        setConfirmSessionOpen(true);
+                      }}
+                      style={{ padding: 6 }}
+                      accessibilityLabel="Delete conversation"
+                    >
                       <Trash2 size={16} color={colors.danger} />
                     </Pressable>
                   </Pressable>
                 ))
               )}
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Confirm Delete Conversation Modal */}
+      <Modal
+        visible={confirmSessionOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmSessionOpen(false)}
+      >
+        <View style={[styles.modalBackdrop, { justifyContent: 'center', padding: Spacing.lg, backgroundColor: colors.backdropStrong }]}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: 22, padding: 20, gap: 12, borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ fontSize: 17.5, fontWeight: '800', color: colors.heroDark }}>Delete conversation?</Text>
+            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.textSecondary }}>
+              Permanently remove "{confirmDeleteSession?.title || ''}"? Your transactions and budgets won't be affected.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 2 }}>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => setConfirmSessionOpen(false)}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.danger, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => {
+                  const target = confirmDeleteSession;
+                  setConfirmSessionOpen(false);
+                  if (target) removeSession(target.id);
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>Delete</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>

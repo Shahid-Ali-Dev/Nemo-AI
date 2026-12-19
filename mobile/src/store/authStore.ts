@@ -10,6 +10,13 @@ export interface User {
   currency: string;
   onboarding_completed: boolean;
   onboarding_step: number;
+  is_guest?: boolean;
+}
+
+export interface GoogleAuthResult {
+  user: User;
+  linkedGuest: boolean;
+  alreadyExists: boolean;
 }
 
 interface AuthState {
@@ -18,14 +25,15 @@ interface AuthState {
   pendingOnboarding: Record<string, unknown> | null;
   hydrate: () => Promise<void>;
   login: (email: string, password: string) => Promise<User>;
-  loginWithGoogle: (tokens: { id_token?: string; access_token?: string }) => Promise<User>;
+  loginAsGuest: (opts?: { currency?: string; seedDemo?: boolean }) => Promise<User>;
+  loginWithGoogle: (tokens: { id_token?: string; access_token?: string }) => Promise<GoogleAuthResult>;
   register: (fullName: string, email: string, password: string) => Promise<User>;
-  logout: () => Promise<void>;
+  logout: (opts?: { deleteGuest?: boolean }) => Promise<void>;
   setPendingOnboarding: (draft: Record<string, unknown> | null) => void;
   setUser: (user: User) => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   hydrated: false,
   pendingOnboarding: null,
@@ -62,14 +70,38 @@ export const useAuthStore = create<AuthState>((set) => ({
     return res.user;
   },
 
+  loginAsGuest: async (opts) => {
+    const res = await apiRequest<{ access_token: string; user: User }>('/api/auth/guest', {
+      method: 'POST',
+      body: JSON.stringify({
+        currency: opts?.currency || 'INR',
+        seed_demo: opts?.seedDemo ?? true,
+      }),
+      skipAuthRedirect: true,
+    });
+    await setStoredToken(res.access_token);
+    useFinanceStore.getState().reset();
+    set({ user: res.user });
+    return res.user;
+  },
+
   loginWithGoogle: async (tokens) => {
-    const res = await apiRequest<{ access_token: string; user: User }>('/api/auth/google', {
+    const res = await apiRequest<{
+      access_token: string;
+      user: User;
+      linked_guest?: boolean;
+      already_exists?: boolean;
+    }>('/api/auth/google', {
       method: 'POST',
       body: JSON.stringify(tokens),
     });
     await setStoredToken(res.access_token);
     set({ user: res.user });
-    return res.user;
+    return {
+      user: res.user,
+      linkedGuest: Boolean(res.linked_guest),
+      alreadyExists: Boolean(res.already_exists),
+    };
   },
 
   register: async (fullName, email, password) => {
@@ -82,7 +114,14 @@ export const useAuthStore = create<AuthState>((set) => ({
     return res.user;
   },
 
-  logout: async () => {
+  logout: async (opts) => {
+    const shouldDeleteGuest = Boolean(opts?.deleteGuest && get().user?.is_guest);
+    if (shouldDeleteGuest) {
+      await apiRequest('/api/settings/account', {
+        method: 'DELETE',
+        skipAuthRedirect: true,
+      }).catch(() => {});
+    }
     await setStoredToken(null);
     useFinanceStore.getState().reset();
     set({ user: null, pendingOnboarding: null });

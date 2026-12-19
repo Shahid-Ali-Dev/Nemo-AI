@@ -1,6 +1,7 @@
 // mobile/app/subscriptions.tsx
 import React, { useCallback, useState } from 'react';
 import {
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,6 +27,8 @@ export default function SubscriptionsScreen() {
   const userCurrency = useAuthStore((s) => s.user?.currency);
   const { dashboard, fetchDashboard, deleteTransaction } = useFinanceStore();
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirmItem, setConfirmItem] = useState<{ id: string; label: string } | null>(null);
+  const [confirmItemOpen, setConfirmItemOpen] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -240,7 +243,10 @@ export default function SubscriptionsScreen() {
                 <View style={{ alignItems: 'flex-end', gap: 6 }}>
                   <Text style={[styles.itemAmt, { color: colors.heroDark }]}>{formatCurrency(item.amount, currency)}</Text>
                   <Pressable
-                    onPress={() => handleRemove(item.id)}
+                    onPress={() => {
+                      setConfirmItem({ id: item.id, label: item.description || item.category });
+                      setConfirmItemOpen(true);
+                    }}
                     disabled={removingId === item.id}
                     hitSlop={8}
                   >
@@ -252,6 +258,40 @@ export default function SubscriptionsScreen() {
           </View>
         )}
       </ScrollView>
+
+      <Modal
+        visible={confirmItemOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmItemOpen(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.backdropStrong, justifyContent: 'center', padding: Spacing.lg }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: 22, padding: 20, gap: 12, borderWidth: 1, borderColor: colors.border }}>
+            <Text style={{ fontSize: 17.5, fontWeight: '800', color: colors.heroDark }}>Remove recurring bill?</Text>
+            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.textSecondary }}>
+              Delete "{confirmItem?.label || ''}" from your transactions and recurring bills tracker?
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 2 }}>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => setConfirmItemOpen(false)}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={{ flex: 1, backgroundColor: colors.danger, paddingVertical: 12, borderRadius: Radius.full, alignItems: 'center' }}
+                onPress={() => {
+                  const target = confirmItem;
+                  setConfirmItemOpen(false);
+                  if (target) handleRemove(target.id);
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>Remove</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

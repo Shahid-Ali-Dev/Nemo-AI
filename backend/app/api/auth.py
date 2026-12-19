@@ -4,8 +4,15 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
 from app.core.config import settings
-from app.core.security import create_access_token, get_current_user_id, hash_password, verify_password
+from app.core.security import (
+    create_access_token,
+    get_current_user_id,
+    get_optional_user_id,
+    hash_password,
+    verify_password,
+)
 from app.db.database import get_pool
+from app.services.demo_seed_service import seed_guest_demo_data
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -28,6 +35,11 @@ class GoogleAuthRequest(BaseModel):
     currency: str = "INR"
 
 
+class GuestAuthRequest(BaseModel):
+    currency: str = "INR"
+    seed_demo: bool = True
+
+
 def _serialize_user(row) -> dict:
     return {
         "id": str(row["id"]),
@@ -36,6 +48,7 @@ def _serialize_user(row) -> dict:
         "currency": row["currency"],
         "onboarding_completed": row["onboarding_completed"],
         "onboarding_step": row["onboarding_step"],
+        "is_guest": bool(row["is_guest"]) if "is_guest" in row.keys() else False,
     }
 
 
@@ -54,7 +67,7 @@ async def register(payload: RegisterRequest):
                 """
                 INSERT INTO users (email, password_hash, full_name, currency)
                 VALUES ($1, $2, $3, $4)
-                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step
+                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
                 """,
                 email,
                 hash_password(payload.password),
@@ -80,7 +93,7 @@ async def login(payload: LoginRequest):
     async with pool.acquire() as conn:
         user = await conn.fetchrow(
             """
-            SELECT id, email, password_hash, full_name, currency, onboarding_completed, onboarding_step
+            SELECT id, email, password_hash, full_name, currency, onboarding_completed, onboarding_step, is_guest
             FROM users WHERE email = $1
             """,
             email,
@@ -93,8 +106,51 @@ async def login(payload: LoginRequest):
     return {"access_token": token, "user": _serialize_user(user)}
 
 
+@router.post("/guest", status_code=status.HTTP_201_CREATED)
+async def create_guest_account(payload: GuestAuthRequest = GuestAuthRequest()):
+    """Instantly provisions an isolated guest/demo account that stays local to the device token until linked with Google."""
+    pool = get_pool()
+    guest_slug = secrets.token_hex(6)
+    guest_email = f"guest-{guest_slug}@guest.nemoai.local"
+    random_pw_hash = hash_password(secrets.token_urlsafe(32))
+    currency = (payload.currency or "INR").upper()[:5]
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            user = await conn.fetchrow(
+                """
+                INSERT INTO users (
+                    email, password_hash, full_name, currency,
+                    onboarding_completed, onboarding_step, is_guest
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
+                """,
+                guest_email,
+                random_pw_hash,
+                "Guest Explorer" if payload.seed_demo else "Guest",
+                currency,
+                bool(payload.seed_demo),
+                5 if payload.seed_demo else 0,
+            )
+            await conn.execute(
+                "INSERT INTO financial_profiles (user_id) VALUES ($1)", user["id"]
+            )
+            await conn.execute(
+                "INSERT INTO notification_prefs (user_id) VALUES ($1)", user["id"]
+            )
+            if payload.seed_demo:
+                await seed_guest_demo_data(conn, user["id"])
+
+    token = create_access_token(str(user["id"]))
+    return {"access_token": token, "user": _serialize_user(user)}
+
+
 @router.post("/google")
-async def google_auth(payload: GoogleAuthRequest):
+async def google_auth(
+    payload: GoogleAuthRequest,
+    current_user_id: str | None = Depends(get_optional_user_id),
+):
     if not payload.id_token and not payload.access_token:
         raise HTTPException(status_code=400, detail="Missing Google authentication token.")
 
@@ -142,34 +198,70 @@ async def google_auth(payload: GoogleAuthRequest):
 
     pool = get_pool()
     is_new_user = False
+    linked_guest = False
+    already_exists = False
     async with pool.acquire() as conn:
         user = await conn.fetchrow(
             """
-            SELECT id, email, full_name, currency, onboarding_completed, onboarding_step
+            SELECT id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
             FROM users WHERE email = $1
             """,
             email,
         )
-        if not user:
-            is_new_user = True
-            random_pw_hash = hash_password(secrets.token_urlsafe(32))
-            async with conn.transaction():
+        if user:
+            if current_user_id and str(user["id"]) != str(current_user_id):
+                already_exists = True
+        else:
+            # If the caller is currently signed into an isolated Guest account, upgrade it in-place
+            # so all transactions, budgets, goals, profile, documents & chat history stay synced!
+            guest_row = None
+            if current_user_id:
+                guest_row = await conn.fetchrow(
+                    "SELECT id, is_guest FROM users WHERE id = $1",
+                    current_user_id,
+                )
+            if guest_row and bool(guest_row["is_guest"]):
+                linked_guest = True
                 user = await conn.fetchrow(
                     """
-                    INSERT INTO users (email, password_hash, full_name, currency)
-                    VALUES ($1, $2, $3, $4)
-                    RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step
+                    UPDATE users
+                    SET email = $2,
+                        full_name = $3,
+                        is_guest = FALSE,
+                        updated_at = NOW()
+                    WHERE id = $1
+                    RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
                     """,
+                    guest_row["id"],
                     email,
-                    random_pw_hash,
                     full_name[:80],
-                    (payload.currency or "INR").upper()[:5],
                 )
-                await conn.execute("INSERT INTO financial_profiles (user_id) VALUES ($1)", user["id"])
-                await conn.execute("INSERT INTO notification_prefs (user_id) VALUES ($1)", user["id"])
+            else:
+                is_new_user = True
+                random_pw_hash = hash_password(secrets.token_urlsafe(32))
+                async with conn.transaction():
+                    user = await conn.fetchrow(
+                        """
+                        INSERT INTO users (email, password_hash, full_name, currency, is_guest)
+                        VALUES ($1, $2, $3, $4, FALSE)
+                        RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
+                        """,
+                        email,
+                        random_pw_hash,
+                        full_name[:80],
+                        (payload.currency or "INR").upper()[:5],
+                    )
+                    await conn.execute("INSERT INTO financial_profiles (user_id) VALUES ($1)", user["id"])
+                    await conn.execute("INSERT INTO notification_prefs (user_id) VALUES ($1)", user["id"])
 
     token = create_access_token(str(user["id"]))
-    return {"access_token": token, "user": _serialize_user(user), "is_new_user": is_new_user}
+    return {
+        "access_token": token,
+        "user": _serialize_user(user),
+        "is_new_user": is_new_user,
+        "linked_guest": linked_guest,
+        "already_exists": already_exists,
+    }
 
 
 @router.get("/me")
@@ -178,7 +270,7 @@ async def get_me(user_id: str = Depends(get_current_user_id)):
     async with pool.acquire() as conn:
         user = await conn.fetchrow(
             """
-            SELECT id, email, full_name, currency, onboarding_completed, onboarding_step
+            SELECT id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
             FROM users WHERE id = $1
             """,
             user_id,

@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft, Eye, EyeOff } from 'lucide-react-native';
+import { ArrowLeft, Check, Eye, EyeOff } from 'lucide-react-native';
 import { NemoMascot } from '../../src/components/NemoMascot';
 import { GoogleAuthButton } from '../../src/components/GoogleAuthButton';
 import { useAuthStore } from '../../src/store/authStore';
@@ -29,6 +29,7 @@ export default function SignupScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { syncToBackend, resetDraft } = useOnboardingStore();
@@ -37,6 +38,10 @@ export default function SignupScreen() {
     setError('');
     if (!fullName.trim() || !email.trim() || password.length < 6) {
       setError('Fill all fields (password must be at least 6 characters).');
+      return;
+    }
+    if (!acceptedLegal) {
+      setError('Please confirm the Terms of Service and Privacy Policy to continue.');
       return;
     }
     try {
@@ -145,7 +150,53 @@ export default function SignupScreen() {
               </Pressable>
             </View>
 
-            <Pressable style={[styles.btn, { backgroundColor: colors.primary }]} onPress={handleSignup} disabled={loading}>
+            <View style={styles.legalRow}>
+              <Pressable
+                onPress={() => {
+                  setAcceptedLegal((v) => !v);
+                  if (error.includes('Terms of Service')) setError('');
+                }}
+                hitSlop={8}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: acceptedLegal }}
+                style={[
+                  styles.checkbox,
+                  {
+                    backgroundColor: acceptedLegal ? colors.primary : colors.bg,
+                    borderColor: acceptedLegal ? colors.primary : colors.border,
+                  },
+                ]}
+              >
+                {acceptedLegal ? <Check size={13} color={colors.onPrimary} strokeWidth={3} /> : null}
+              </Pressable>
+              <Text style={[styles.legalText, { color: colors.textSecondary }]}>
+                I agree to the{' '}
+                <Text
+                  style={[styles.legalLink, { color: colors.primary }]}
+                  onPress={() => router.push({ pathname: '/legal', params: { tab: 'terms' } } as any)}
+                >
+                  Terms of Service
+                </Text>{' '}
+                and{' '}
+                <Text
+                  style={[styles.legalLink, { color: colors.primary }]}
+                  onPress={() => router.push({ pathname: '/legal', params: { tab: 'privacy' } } as any)}
+                >
+                  Privacy Policy
+                </Text>
+                , and understand Nemo provides informational guidance only.
+              </Text>
+            </View>
+
+            <Pressable
+              style={[
+                styles.btn,
+                { backgroundColor: colors.primary },
+                (!acceptedLegal || loading) && { opacity: 0.65 },
+              ]}
+              onPress={handleSignup}
+              disabled={loading}
+            >
               {loading ? (
                 <ActivityIndicator color={colors.onPrimary} />
               ) : (
@@ -162,7 +213,7 @@ export default function SignupScreen() {
             </View>
 
             <GoogleAuthButton
-              disabled={loading}
+              disabled={loading || !acceptedLegal}
               onError={setError}
               onSuccess={async (user) => {
                 if (pendingOnboarding) {
@@ -231,6 +282,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   passInput: { flex: 1, paddingVertical: 13, fontSize: 15 },
+  legalRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 6,
+  },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  legalText: { flex: 1, fontSize: 11.5, lineHeight: 16.5 },
+  legalLink: { fontWeight: '800', textDecorationLine: 'underline' },
   btn: {
     paddingVertical: 16,
     borderRadius: Radius.full,

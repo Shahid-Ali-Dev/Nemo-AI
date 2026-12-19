@@ -42,6 +42,7 @@ import { TrendChart } from '../../src/components/TrendChart';
 import { DashboardSkeleton } from '../../src/components/SkeletonCard';
 import { HealthScoreCard } from '../../src/components/HealthScoreCard';
 import { AffordabilityModal } from '../../src/components/AffordabilityModal';
+import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
 import { buildAutomatedAlerts, useNotificationStore } from '../../src/store/notificationStore';
 import { useAppPrefsStore } from '../../src/store/themeStore';
@@ -68,17 +69,17 @@ export default function DashboardScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const hideBalancesDefault = useAppPrefsStore((s) => s.hideBalancesDefault);
+  const hideBalances = useAppPrefsStore((s) => s.hideBalancesDefault);
+  const setHideBalancesDefault = useAppPrefsStore((s) => s.setHideBalancesDefault);
+  const user = useAuthStore((s) => s.user);
   const { dashboard, trends, loading, syncing, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
     useFinanceStore();
   const { prefs, schedule, customReminders, readIds, fetchPrefs } = useNotificationStore();
-  const [hideBalances, setHideBalances] = useState(hideBalancesDefault);
   const [affordOpen, setAffordOpen] = useState(false);
   const [basisInfoOpen, setBasisInfoOpen] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
-      setHideBalances(useAppPrefsStore.getState().hideBalancesDefault);
       fetchDashboard();
       fetchTrends(6);
       fetchPrefs();
@@ -269,9 +270,32 @@ export default function DashboardScreen() {
         <View style={styles.topBar}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.eyebrow, { color: colors.textMuted }]}>{getTimeOfDayGreeting().toUpperCase()}</Text>
-            <Text style={[styles.greeting, { color: colors.heroDark }]} numberOfLines={1}>
-              {dashboard?.user_name?.split(' ')[0] || 'Friend'}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={[styles.greeting, { color: colors.heroDark, flexShrink: 1 }]} numberOfLines={1}>
+                {dashboard?.user_name?.split(' ')[0] || 'Friend'}
+              </Text>
+              {user?.is_guest ? (
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    router.push('/(tabs)/settings');
+                  }}
+                  hitSlop={6}
+                  style={{
+                    backgroundColor: colors.warningSoft,
+                    borderColor: colors.warningBorder,
+                    borderWidth: 1,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: Radius.full,
+                  }}
+                >
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: colors.warning }}>
+                    Guest · Sync
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
 
           <View style={styles.topActions}>
@@ -279,7 +303,7 @@ export default function DashboardScreen() {
               style={[styles.iconCircle, { backgroundColor: colors.surface, borderColor: colors.border }]}
               onPress={() => {
                 Haptics.selectionAsync().catch(() => {});
-                setHideBalances((v) => !v);
+                setHideBalancesDefault(!hideBalances);
               }}
               accessibilityLabel="Toggle balance visibility"
             >
@@ -310,37 +334,38 @@ export default function DashboardScreen() {
           </View>
         </View>
 
-        {/* Month Switcher Pill */}
-        <View style={[styles.monthBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Pressable
-            style={[styles.monthNavBtn, { backgroundColor: colors.surfaceMuted }]}
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setSelectedMonth(shiftMonthKey(selectedMonth, -1));
-            }}
-          >
-            <ChevronLeft size={16} color={colors.heroDark} />
-          </Pressable>
-          <Text style={[styles.monthLabel, { color: colors.heroDark }]}>{formatMonthLabel(selectedMonth, 'long')}</Text>
-          <Pressable
-            style={[styles.monthNavBtn, { backgroundColor: colors.surfaceMuted }, isCurrentMonth && { opacity: 0.35 }]}
-            disabled={isCurrentMonth}
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setSelectedMonth(shiftMonthKey(selectedMonth, 1));
-            }}
-          >
-            <ChevronRight size={16} color={colors.heroDark} />
-          </Pressable>
-        </View>
-
-        {/* Subtle stale-while-revalidate sync pill when showing cached snapshot */}
-        {syncing && dashboard ? (
-          <View style={[styles.syncPill, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
-            <ActivityIndicator size={11} color={colors.primary} />
-            <Text style={[styles.syncText, { color: colors.primaryDark }]}>Updating latest figures…</Text>
+        {/* Month Switcher Row with inline zero-shift syncing badge */}
+        <View style={styles.monthRow}>
+          <View style={[styles.monthBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Pressable
+              style={[styles.monthNavBtn, { backgroundColor: colors.surfaceMuted }]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setSelectedMonth(shiftMonthKey(selectedMonth, -1));
+              }}
+            >
+              <ChevronLeft size={16} color={colors.heroDark} />
+            </Pressable>
+            <Text style={[styles.monthLabel, { color: colors.heroDark }]}>{formatMonthLabel(selectedMonth, 'long')}</Text>
+            <Pressable
+              style={[styles.monthNavBtn, { backgroundColor: colors.surfaceMuted }, isCurrentMonth && { opacity: 0.35 }]}
+              disabled={isCurrentMonth}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setSelectedMonth(shiftMonthKey(selectedMonth, 1));
+              }}
+            >
+              <ChevronRight size={16} color={colors.heroDark} />
+            </Pressable>
           </View>
-        ) : null}
+
+          {syncing && dashboard ? (
+            <View style={[styles.syncPill, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
+              <ActivityIndicator size={10} color={colors.primary} />
+              <Text style={[styles.syncText, { color: colors.primaryDark }]}>Syncing</Text>
+            </View>
+          ) : null}
+        </View>
 
         {/* Error Retry Banner */}
         {error ? (
@@ -1131,6 +1156,12 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   },
   bellBadgeText: { color: '#FFFFFF', fontSize: 9.5, fontWeight: '800' },
 
+  monthRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   monthBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1157,9 +1188,8 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   syncPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 5,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: Radius.full,
     borderWidth: 1,

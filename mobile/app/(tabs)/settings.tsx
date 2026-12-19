@@ -37,10 +37,12 @@ import {
 } from 'lucide-react-native';
 import { apiRequest } from '../../src/services/api';
 import { getStoredAppPin, setStoredAppPin } from '../../src/components/AppLockGate';
+import { GoogleAuthButton } from '../../src/components/GoogleAuthButton';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
 import { useNotificationStore } from '../../src/store/notificationStore';
+import { useOnboardingStore } from '../../src/store/onboardingStore';
 import { NemoVoiceId, ThemeMode, useAppPrefsStore } from '../../src/store/themeStore';
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
@@ -87,7 +89,13 @@ export default function SettingsScreen() {
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<'clear_chats' | 'delete_account' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'logout' | 'clear_chats' | 'delete_account'>('logout');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const openConfirm = (action: 'logout' | 'clear_chats' | 'delete_account') => {
+    setConfirmAction(action);
+    setConfirmOpen(true);
+  };
   const [pinEnabled, setPinEnabled] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinDraft, setPinDraft] = useState('');
@@ -99,6 +107,7 @@ export default function SettingsScreen() {
   const [fxSource, setFxSource] = useState<string>('');
   const [pendingCurrency, setPendingCurrency] = useState<{ code: string; rate: number | null } | null>(null);
   const [toast, setToast] = useState('');
+  const [googleError, setGoogleError] = useState('');
 
   useEffect(() => {
     if (!currencyOpen) return;
@@ -166,13 +175,16 @@ export default function SettingsScreen() {
 
   const executeConfirmedAction = async () => {
     const action = confirmAction;
-    setConfirmAction(null);
+    setConfirmOpen(false);
     try {
-      if (action === 'clear_chats') {
+      if (action === 'logout') {
+        await handleLogout();
+      } else if (action === 'clear_chats') {
         await apiRequest('/api/chat/sessions', { method: 'DELETE' });
         showToast('Conversation history cleared.');
       } else if (action === 'delete_account') {
         await apiRequest('/api/settings/account', { method: 'DELETE' });
+        useOnboardingStore.getState().resetDraft();
         await logout();
         router.replace('/');
       }
@@ -208,7 +220,8 @@ export default function SettingsScreen() {
 
   const handleLogout = async () => {
     await setStoredAppPin(null);
-    await logout();
+    useOnboardingStore.getState().resetDraft();
+    await logout({ deleteGuest: Boolean(user?.is_guest) });
     router.replace('/');
   };
 
@@ -251,11 +264,18 @@ export default function SettingsScreen() {
             <Text style={[styles.avatarText, { color: colors.onPrimary }]}>{initials}</Text>
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.accountName, { color: colors.heroDark }]} numberOfLines={1}>
-              {user?.full_name || 'Nemo Member'}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={[styles.accountName, { color: colors.heroDark }]} numberOfLines={1}>
+                {user?.full_name || 'Nemo Member'}
+              </Text>
+              {user?.is_guest ? (
+                <View style={{ backgroundColor: colors.warningSoft, borderColor: colors.warningBorder, borderWidth: 1, paddingHorizontal: 6, paddingVertical: 1, borderRadius: Radius.full }}>
+                  <Text style={{ fontSize: 9.5, fontWeight: '800', color: colors.warning }}>GUEST</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={[styles.accountEmail, { color: colors.textSecondary }]} numberOfLines={1}>
-              {user?.email}
+              {user?.is_guest ? 'Local demo session · clears if data is wiped' : user?.email}
             </Text>
           </View>
           <View style={[styles.editPill, { backgroundColor: colors.primarySoft }]}>
@@ -263,6 +283,47 @@ export default function SettingsScreen() {
             <Text style={[styles.editPillText, { color: colors.primaryDark }]}>Edit</Text>
           </View>
         </Pressable>
+
+        {user?.is_guest ? (
+          <View
+            style={[
+              styles.guestSyncCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.bannerTealBorder,
+              },
+            ]}
+          >
+            <Text style={[styles.guestSyncTitle, { color: colors.heroDark }]}>
+              Keep your demo data synced
+            </Text>
+            <Text style={[styles.guestSyncSub, { color: colors.textSecondary }]}>
+              Connect your Google account anytime to turn this guest session into a synced account without losing your transactions, budgets, or chats.
+            </Text>
+            <GoogleAuthButton
+              label="Connect Google to Sync"
+              onError={setGoogleError}
+              onSuccess={async (nextUser, meta) => {
+                setGoogleError('');
+                setUser(nextUser);
+                await fetchDashboard();
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                showToast(
+                  meta?.linkedGuest
+                    ? 'Google connected! Your guest data is now synced.'
+                    : meta?.alreadyExists
+                    ? 'Signed into your existing Google account.'
+                    : 'Account synced with Google!'
+                );
+              }}
+            />
+            {googleError ? (
+              <Text style={{ fontSize: 11.5, color: colors.danger, fontWeight: '600' }}>
+                {googleError}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         {toast ? (
           <View style={[styles.toast, { backgroundColor: colors.primary }]}>
@@ -531,21 +592,35 @@ export default function SettingsScreen() {
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
-            onPress={() => setPrivacyOpen(true)}
+            onPress={() => router.push({ pathname: '/legal', params: { tab: 'privacy' } } as any)}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.successSoft }]}>
               <Shield size={16} color={colors.success} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Privacy & AI Transparency</Text>
-              <Text style={[styles.rowSub, { color: colors.textMuted }]}>How Nemo uses your data</Text>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Privacy Policy & AI Transparency</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>How Nemo protects & uses your data</Text>
             </View>
             <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
-            onPress={() => setConfirmAction('clear_chats')}
+            onPress={() => router.push({ pathname: '/legal', params: { tab: 'terms' } } as any)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
+              <FileText size={16} color={colors.indigo} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Terms of Service</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Disclaimers, usage & account terms</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => openConfirm('clear_chats')}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.warningSoft }]}>
               <Trash2 size={16} color={colors.warning} />
@@ -573,7 +648,7 @@ export default function SettingsScreen() {
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
-            onPress={handleLogout}
+            onPress={() => openConfirm('logout')}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.surfaceMuted }]}>
               <LogOut size={16} color={colors.heroDark} />
@@ -584,7 +659,7 @@ export default function SettingsScreen() {
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
-            onPress={() => setConfirmAction('delete_account')}
+            onPress={() => openConfirm('delete_account')}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.dangerSoft }]}>
               <Trash2 size={16} color={colors.danger} />
@@ -618,8 +693,12 @@ export default function SettingsScreen() {
               placeholder="Your name"
               placeholderTextColor={colors.textMuted}
             />
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Email (read-only)</Text>
-            <Text style={[styles.rowSub, { color: colors.textMuted, marginBottom: 4 }]}>{user?.email}</Text>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>
+              {user?.is_guest ? 'Account Status' : 'Email (read-only)'}
+            </Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted, marginBottom: 4 }]}>
+              {user?.is_guest ? 'Guest Demo Account (connect Google in Settings to sync)' : user?.email}
+            </Text>
             <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => saveProfile()}>
               <Text style={[styles.saveBtnText, { color: isDark ? '#0B162C' : '#FFF' }]}>Save Changes</Text>
             </Pressable>
@@ -806,33 +885,56 @@ export default function SettingsScreen() {
 
       {/* Confirmation Modal */}
       <Modal
-        visible={confirmAction !== null}
+        visible={confirmOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setConfirmAction(null)}
+        onRequestClose={() => setConfirmOpen(false)}
       >
         <View style={styles.modalBackdrop}>
           <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
             <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>
-              {confirmAction === 'delete_account' ? 'Delete Account?' : 'Clear All Chat History?'}
+              {confirmAction === 'delete_account'
+                ? 'Delete Account?'
+                : confirmAction === 'logout'
+                ? user?.is_guest
+                  ? 'Clear Guest Session?'
+                  : 'Log Out of Nemo AI?'
+                : 'Clear All Chat History?'}
             </Text>
             <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
               {confirmAction === 'delete_account'
                 ? 'This permanently removes your financial profile, transactions, budgets, and Nemo conversations.'
+                : confirmAction === 'logout'
+                ? user?.is_guest
+                  ? 'This guest demo session is temporary. Logging out will clear your guest data unless you connect Google first to sync it.'
+                  : 'You can sign back in anytime. Your financial data stays safely synced to your account.'
                 : 'This deletes all saved conversations with Nemo. Your transactions and budgets stay untouched.'}
             </Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Pressable
                 style={[styles.cancelBtn, { backgroundColor: colors.surfaceMuted }]}
-                onPress={() => setConfirmAction(null)}
+                onPress={() => setConfirmOpen(false)}
               >
                 <Text style={[styles.cancelBtnText, { color: colors.text }]}>Cancel</Text>
               </Pressable>
               <Pressable
-                style={[styles.dangerBtn, { backgroundColor: colors.danger }]}
+                style={[
+                  styles.dangerBtn,
+                  {
+                    backgroundColor:
+                      confirmAction === 'logout' && !user?.is_guest ? colors.primary : colors.danger,
+                  },
+                ]}
                 onPress={executeConfirmedAction}
               >
-                <Text style={[styles.saveBtnText, { color: '#FFF' }]}>Confirm</Text>
+                <Text
+                  style={[
+                    styles.saveBtnText,
+                    { color: confirmAction === 'logout' && !user?.is_guest ? colors.onPrimary : '#FFF' },
+                  ]}
+                >
+                  {confirmAction === 'logout' ? (user?.is_guest ? 'Clear & Exit' : 'Log Out') : 'Confirm'}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -857,6 +959,16 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     ...Shadow.card,
   },
+  guestSyncCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 14,
+    gap: 9,
+    marginBottom: 4,
+    ...Shadow.card,
+  },
+  guestSyncTitle: { fontSize: 14, fontWeight: '800' },
+  guestSyncSub: { fontSize: 12, lineHeight: 17.5 },
   avatar: {
     width: 46,
     height: 46,

@@ -8,7 +8,7 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 
 class TTSRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=1200)
+    text: str = Field(min_length=1, max_length=8000)
     voice: str | None = None
 
 

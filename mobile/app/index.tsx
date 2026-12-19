@@ -1,6 +1,6 @@
 // mobile/app/index.tsx
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -74,7 +74,12 @@ export default function SplashWelcomeScreen() {
   const router = useRouter();
   const { user, hydrated } = useAuthStore();
   const { height: screenHeight } = useWindowDimensions();
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const glowTealId = `glowTeal_${uid}`;
+  const glowCoralId = `glowCoral_${uid}`;
   const [stageIdx, setStageIdx] = useState(0);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState('');
   const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const userInteractedRef = useRef(false);
 
@@ -131,23 +136,38 @@ export default function SplashWelcomeScreen() {
     <View style={styles.root}>
       <StatusBar style="light" />
 
-      {/* Atmospheric midnight-teal radial backdrop */}
-      <View style={StyleSheet.absoluteFill}>
+      {/* Atmospheric midnight-teal radial backdrop (CSS on Web to prevent SVG defs glitches on logout) */}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFill,
+          styles.backdropBase,
+          Platform.OS === 'web' &&
+            ({
+              backgroundImage:
+                'radial-gradient(ellipse 68% 40% at 50% 28%, rgba(14,165,164,0.42) 0%, rgba(14,58,74,0.28) 52%, rgba(8,18,36,0) 100%), radial-gradient(ellipse 42% 28% at 86% 12%, rgba(255,107,74,0.14) 0%, rgba(8,18,36,0) 100%)',
+            } as any),
+        ]}
+      >
         <Svg width="100%" height="100%">
-          <Defs>
-            <RadialGradient id="glowTeal" cx="50%" cy="28%" rx="60%" ry="36%" fx="50%" fy="28%">
-              <Stop offset="0%" stopColor="#0EA5A4" stopOpacity="0.42" />
-              <Stop offset="52%" stopColor="#0E3A4A" stopOpacity="0.28" />
-              <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
-            </RadialGradient>
-            <RadialGradient id="glowCoral" cx="86%" cy="12%" rx="38%" ry="24%" fx="86%" fy="12%">
-              <Stop offset="0%" stopColor="#FF6B4A" stopOpacity="0.14" />
-              <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
-            </RadialGradient>
-          </Defs>
-          <Rect width="100%" height="100%" fill="#081224" />
-          <Rect width="100%" height="100%" fill="url(#glowTeal)" />
-          <Rect width="100%" height="100%" fill="url(#glowCoral)" />
+          {Platform.OS !== 'web' ? (
+            <>
+              <Defs>
+                <RadialGradient id={glowTealId} cx="50%" cy="28%" rx="60%" ry="36%" fx="50%" fy="28%">
+                  <Stop offset="0%" stopColor="#0EA5A4" stopOpacity="0.42" />
+                  <Stop offset="52%" stopColor="#0E3A4A" stopOpacity="0.28" />
+                  <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
+                </RadialGradient>
+                <RadialGradient id={glowCoralId} cx="86%" cy="12%" rx="38%" ry="24%" fx="86%" fy="12%">
+                  <Stop offset="0%" stopColor="#FF6B4A" stopOpacity="0.14" />
+                  <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
+                </RadialGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill="#081224" />
+              <Rect width="100%" height="100%" fill={`url(#${glowTealId})`} />
+              <Rect width="100%" height="100%" fill={`url(#${glowCoralId})`} />
+            </>
+          ) : null}
           <Circle cx="50%" cy="29%" r="108" stroke="rgba(94,234,212,0.12)" strokeWidth="1" fill="none" />
           <Circle cx="50%" cy="29%" r="146" stroke="rgba(255,255,255,0.05)" strokeWidth="1" strokeDasharray="4 8" fill="none" />
         </Svg>
@@ -280,6 +300,10 @@ export default function SplashWelcomeScreen() {
             </View>
           </Pressable>
 
+          {demoError ? (
+            <Text style={styles.demoErrorText}>{demoError}</Text>
+          ) : null}
+
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14, paddingVertical: 12 }}>
             <Pressable onPress={() => router.push('/(auth)/login')} hitSlop={8}>
               <Text style={styles.secondaryBtnText}>
@@ -289,17 +313,26 @@ export default function SplashWelcomeScreen() {
             <Text style={{ color: Colors.border, fontSize: 13 }}>|</Text>
             <Pressable
               hitSlop={8}
+              disabled={demoLoading}
               onPress={async () => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setDemoError('');
                 try {
-                  const u = await useAuthStore.getState().login('demo@nemoai.app', 'nemo1234');
+                  setDemoLoading(true);
+                  const u = await useAuthStore.getState().loginAsGuest({ seedDemo: true });
                   router.replace(u.onboarding_completed ? '/(tabs)/home' : '/(onboarding)');
-                } catch {
-                  router.push('/(auth)/login');
+                } catch (err: any) {
+                  setDemoError(err?.message || 'Could not start guest demo. Make sure the Nemo server is running.');
+                } finally {
+                  setDemoLoading(false);
                 }
               }}
             >
-              <Text style={styles.link}>Try Demo</Text>
+              {demoLoading ? (
+                <ActivityIndicator size="small" color={Colors.primary} />
+              ) : (
+                <Text style={styles.link}>Try Guest Demo</Text>
+              )}
             </Pressable>
           </View>
         </SafeAreaView>
@@ -310,6 +343,18 @@ export default function SplashWelcomeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#081224' },
+  backdropBase: { backgroundColor: '#081224' },
+  demoErrorText: {
+    color: Colors.danger,
+    backgroundColor: Colors.dangerSoft,
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: Radius.sm,
+    marginTop: 10,
+  },
   safe: { flex: 1, paddingHorizontal: Spacing.lg },
   brandRow: {
     flexDirection: 'row',

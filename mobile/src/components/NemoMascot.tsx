@@ -28,13 +28,24 @@ export const NEMO_ASSETS: Record<NemoMood, any> = {
   concerned: require('../../assets/nemo/concerned.png'),
 };
 
-const getMoodGlow = (colors: ThemeColors): Record<NemoMood, string> => ({
-  idle: colors.primary,
-  listening: colors.accent,
-  thinking: colors.indigo,
-  happy: colors.success,
-  concerned: colors.warning,
-});
+const DARK_MOOD_GLOW: Record<NemoMood, string> = {
+  idle: '#5EEAD4',
+  listening: '#FF8A70',
+  thinking: '#A5B4FC',
+  happy: '#34D399',
+  concerned: '#FBBF24',
+};
+
+const getMoodGlow = (colors: ThemeColors, darkSurface: boolean): Record<NemoMood, string> =>
+  darkSurface
+    ? DARK_MOOD_GLOW
+    : {
+        idle: colors.primary,
+        listening: colors.accent,
+        thinking: colors.indigo,
+        happy: colors.success,
+        concerned: colors.warning,
+      };
 
 function SparkleStar({ size = 14, color = '#5EEAD4' }: { size?: number; color?: string }) {
   return (
@@ -481,7 +492,7 @@ export function NemoMascot({
     opacity: fx3Op.value,
   }));
 
-  const glow = getMoodGlow(colors)[mood];
+  const glow = getMoodGlow(colors, darkSurface)[mood];
   const sparkleColor = darkSurface ? '#7EF9E8' : glow;
   const accentColor = mood === 'listening' ? '#FF9A80' : mood === 'thinking' ? '#A5B4FC' : '#FCD34D';
 

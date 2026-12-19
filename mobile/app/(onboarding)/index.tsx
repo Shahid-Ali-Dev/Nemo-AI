@@ -146,6 +146,7 @@ export default function OnboardingFlowScreen() {
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [mood, setMood] = useState<NemoMood>('idle');
   const [nemoSpeech, setNemoSpeech] = useState(STEPS[step].prompt);
   const [lastTranscript, setLastTranscript] = useState('');
@@ -314,11 +315,33 @@ export default function OnboardingFlowScreen() {
     });
   };
 
+  const completeOnboarding = async () => {
+    stopNemoSpeech();
+    if (finishing) return;
+    if (user) {
+      setFinishing(true);
+      setErrorMsg('');
+      try {
+        const updatedUser = await useOnboardingStore.getState().syncToBackend(true);
+        useAuthStore.getState().setUser(updatedUser);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        router.replace('/(tabs)/home');
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Could not save your profile right now. Please try again.');
+      } finally {
+        setFinishing(false);
+      }
+    } else {
+      useAuthStore.getState().setPendingOnboarding({ ...draft });
+      router.push('/(auth)/signup');
+    }
+  };
+
   const handleNext = () => {
     stopNemoSpeech();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (step < STEPS.length - 1) setStep(step + 1);
-    else router.push('/(onboarding)/statement');
+    else completeOnboarding();
   };
 
   const handleBack = () => {
@@ -735,7 +758,7 @@ export default function OnboardingFlowScreen() {
           <View
             style={[
               styles.progressFill,
-              { width: `${((step + 1) / (STEPS.length + 1)) * 100}%`, backgroundColor: colors.primary },
+              { width: `${((step + 1) / STEPS.length) * 100}%`, backgroundColor: colors.primary },
             ]}
           />
         </View>
@@ -826,7 +849,7 @@ export default function OnboardingFlowScreen() {
           keyboardShouldPersistTaps="handled"
         >
           <Text style={[styles.stepEyebrow, { color: colors.primary }]}>
-            STEP {step + 1} OF {STEPS.length + 1} · {currentStep.title.toUpperCase()}
+            STEP {step + 1} OF {STEPS.length} · {currentStep.title.toUpperCase()}
           </Text>
 
           {mode === 'voice' ? (
@@ -921,30 +944,32 @@ export default function OnboardingFlowScreen() {
       {/* Bottom Action Bar (Cohesive Teal) */}
       <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.surface }]}>
         <Pressable
-          style={[styles.nextBtn, { backgroundColor: colors.primary }]}
+          style={[styles.nextBtn, { backgroundColor: colors.primary }, finishing && { opacity: 0.78 }]}
           onPress={handleNext}
+          disabled={finishing}
         >
-          <Text style={[styles.nextBtnText, { color: colors.onPrimary }]}>
-            {step === STEPS.length - 1 ? 'Next: Bank Statement (Optional)' : 'Continue'}
-          </Text>
-          <ArrowRight size={18} color={colors.onPrimary} />
+          {finishing ? (
+            <ActivityIndicator color={colors.onPrimary} />
+          ) : (
+            <>
+              <Text style={[styles.nextBtnText, { color: colors.onPrimary }]}>
+                {step === STEPS.length - 1
+                  ? user
+                    ? 'Finish & Open Dashboard'
+                    : 'Save & Create Account'
+                  : 'Continue'}
+              </Text>
+              <ArrowRight size={18} color={colors.onPrimary} />
+            </>
+          )}
         </Pressable>
-        {step >= 1 && draft.monthly_income > 0 ? (
+        {step >= 1 && step < STEPS.length - 1 && draft.monthly_income > 0 ? (
           <Pressable
             style={{ alignItems: 'center', paddingTop: 10, paddingBottom: 2 }}
             hitSlop={6}
             onPress={() => {
-              stopNemoSpeech();
               Haptics.selectionAsync().catch(() => {});
-              if (user) {
-                useOnboardingStore.getState().syncToBackend(true).then((u) => {
-                  useAuthStore.getState().setUser(u);
-                  router.replace('/(tabs)/home');
-                }).catch(() => router.replace('/(tabs)/home'));
-              } else {
-                useAuthStore.getState().setPendingOnboarding({ ...draft });
-                router.push('/(auth)/signup');
-              }
+              completeOnboarding();
             }}
           >
             <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.textMuted }}>
