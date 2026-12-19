@@ -1,10 +1,7 @@
 # backend/app/services/pdf_service.py
 import json
-from google import genai
 from google.genai import types
-from app.core.config import settings
-
-gemini_client = genai.Client(api_key=settings.GEMINI_API_KEY)
+from app.services.ai_fallback import gemini_generate_with_fallback
 
 ALLOWED_CATEGORIES = [
     "Salary & Income",
@@ -157,8 +154,7 @@ Rules:
 - Mark `is_recurring: true` for rent, Netflix/Spotify/Apple/YouTube/cloud subscriptions, internet/phone bills, gym, insurance, or EMIs.
 - Never invent transactions not present in the PDF."""
 
-    response = gemini_client.models.generate_content(
-        model="gemini-2.5-flash",
+    response, _used_model = gemini_generate_with_fallback(
         contents=[
             types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
             prompt,
@@ -238,3 +234,49 @@ Rules:
         "estimated_profile": estimated_profile,
         "transactions": cleaned_txns,
     }
+
+
+def analyze_chat_attachment(
+    file_bytes: bytes,
+    mime_type: str,
+    filename: str,
+    user_prompt: str = "",
+) -> str:
+    """
+    Uses Gemini Flash multimodal input to read an uploaded receipt/bill/screenshot/PDF
+    and return a crisp, factual extraction that Nemo's financial agent can ground its answer on.
+    """
+    if not file_bytes or len(file_bytes) < 32:
+        raise ValueError("The attached file appears to be empty.")
+    if len(file_bytes) > 10 * 1024 * 1024:
+        raise ValueError("Attachment exceeds the 10 MB limit.")
+
+    safe_mime = (mime_type or "").lower()
+    if safe_mime == "application/pdf":
+        validate_pdf_bytes(file_bytes)
+    elif not safe_mime.startswith("image/"):
+        raise ValueError("Only images (JPG, PNG, WebP) and PDF documents are supported.")
+
+    prompt = f"""You are reading a user-uploaded financial attachment inside a personal finance app (filename: "{filename}").
+User question/note: "{user_prompt or 'Analyze this file and highlight the important financial details.'}"
+
+Extract ONLY factual information clearly visible in the attachment:
+- Document type (e.g., receipt, UPI/payment screenshot, invoice, bank statement, salary slip, bill, or non-financial image).
+- Merchant / sender / bank name (if visible).
+- Total amount and currency (exact numbers).
+- Date / period (if visible).
+- Suggested category from: {ALLOWED_CATEGORIES}.
+- Key line items or transactions (up to 25 most important, with exact amounts and credit/debit type if visible).
+- Any recurring/subscription indicator or due date.
+- If image/PDF is blurry, unreadable, or non-financial, state that clearly.
+
+Never invent numbers or details that are not visible. Return concise, structured plain text/bullets."""
+
+    response, _used_model = gemini_generate_with_fallback(
+        contents=[
+            types.Part.from_bytes(data=file_bytes, mime_type=safe_mime),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(temperature=0.1),
+    )
+    return (response.text or "").strip() or "Could not extract readable text from this attachment."

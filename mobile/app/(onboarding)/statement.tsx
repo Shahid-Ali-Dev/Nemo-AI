@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -33,7 +34,7 @@ import {
 } from 'lucide-react-native';
 import { NemoMascot } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
-import { API_BASE_URL, apiRequest, appendFileToFormData } from '../../src/services/api';
+import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
 import {
@@ -95,6 +96,15 @@ interface StatementResult {
     top_expense_category: string;
   };
   estimated_profile?: EstimatedProfileDraft;
+  document?: {
+    id: string;
+    url: string;
+    original_name: string;
+    size: number;
+    resource_type: string;
+    storage: string;
+    created_at: string;
+  } | null;
   transactions: ExtractedTransaction[];
 }
 
@@ -302,8 +312,10 @@ export default function BankStatementScreen() {
         file: selectedFile.file,
       });
 
+      const token = await getStoredToken();
       const res = await fetch(`${API_BASE_URL}/api/statements/parse`, {
         method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: form,
       });
       clearTimeout(t1);
@@ -497,7 +509,11 @@ export default function BankStatementScreen() {
                 </Text>
                 <View style={[styles.pdfBadge, { backgroundColor: result ? colors.successSoft : colors.surfaceMuted }]}>
                   <Text style={[styles.pdfBadgeText, { color: result ? colors.success : colors.primary }]}>
-                    {result ? 'ANALYZED' : 'READY'}
+                    {result
+                      ? result.document?.storage === 'cloudinary'
+                        ? 'CLOUD SAVED'
+                        : 'ANALYZED'
+                      : 'READY'}
                   </Text>
                 </View>
               </View>
@@ -528,6 +544,21 @@ export default function BankStatementScreen() {
                   </Pressable>
                 ) : null}
               </View>
+            ) : result.document?.url ? (
+              <Pressable
+                style={[styles.analyzeBtn, { backgroundColor: colors.surfaceMuted }]}
+                onPress={() => {
+                  const u = result.document?.url;
+                  if (!u) return;
+                  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                    window.open(u, '_blank', 'noopener,noreferrer');
+                  } else {
+                    Linking.openURL(u).catch(() => {});
+                  }
+                }}
+              >
+                <Text style={[styles.analyzeBtnText, { color: colors.heroDark }]}>View</Text>
+              </Pressable>
             ) : (
               <CheckCircle2 size={22} color={colors.success} />
             )}

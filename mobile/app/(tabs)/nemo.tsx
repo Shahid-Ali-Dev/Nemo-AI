@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -16,6 +17,8 @@ import {
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Audio } from 'expo-av';
+import * as DocumentPicker from 'expo-document-picker';
+import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import {
   AlertTriangle,
@@ -23,9 +26,14 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
+  FileText,
   History,
+  Image as ImageIcon,
   Mic,
+  Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -57,12 +65,32 @@ interface ToolActionCard {
   undone?: boolean;
 }
 
+interface ChatAttachment {
+  url: string;
+  public_id?: string;
+  resource_type: 'image' | 'raw' | string;
+  mime_type: string;
+  original_name: string;
+  size?: number;
+  storage?: 'cloudinary' | 'ephemeral';
+  local_uri?: string;
+}
+
+interface PendingAttachment {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size?: number;
+  file?: File;
+}
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   mood?: NemoMood;
   tool_actions?: ToolActionCard[];
+  attachments?: ChatAttachment[];
   follow_ups?: string[];
 }
 
@@ -95,6 +123,8 @@ export default function NemoChatScreen() {
   const listRef = useRef<FlatList>(null);
   const handledPromptRef = useRef<string | null>(null);
   const ttsCacheRef = useRef<Record<string, string | null>>({});
+  const editInputRef = useRef<any>(null);
+  const renameInputRef = useRef<any>(null);
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ChatSessionItem[]>([]);
@@ -112,6 +142,37 @@ export default function NemoChatScreen() {
   const [loadingSpeechId, setLoadingSpeechId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Attachment picker & preview state
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+
+  // Edit message, regenerate & rename session state
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [editKeepAttachment, setEditKeepAttachment] = useState(true);
+  const [editNewAttachment, setEditNewAttachment] = useState<PendingAttachment | null>(null);
+  const [renamingSession, setRenamingSession] = useState<ChatSessionItem | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  const focusInputAtEnd = (ref: React.RefObject<any>, text: string) => {
+    const len = text.length;
+    setTimeout(() => {
+      const node: any = ref.current;
+      if (!node) return;
+      node.focus?.();
+      if (Platform.OS === 'web' && typeof node.setSelectionRange === 'function') {
+        try {
+          node.setSelectionRange(len, len);
+        } catch {}
+      } else if (typeof node.setNativeProps === 'function') {
+        try {
+          node.setNativeProps({ selection: { start: len, end: len } });
+        } catch {}
+      }
+    }, 60);
+  };
 
   const loadSessions = useCallback(async () => {
     const token = await getStoredToken();
@@ -382,6 +443,307 @@ export default function NemoChatScreen() {
     }
   };
 
+  const pickAttachment = async (kind: 'image' | 'pdf') => {
+    setAttachSheetOpen(false);
+    setErrorMsg('');
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: kind === 'image' ? ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/*'] : ['application/pdf'],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      const mimeType =
+        asset.mimeType ||
+        (kind === 'pdf' || asset.name.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'image/jpeg');
+      setPendingAttachment({
+        uri: asset.uri,
+        name: asset.name,
+        mimeType,
+        size: asset.size,
+        file: (asset as any).file,
+      });
+      Haptics.selectionAsync().catch(() => {});
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not pick that file.');
+    }
+  };
+
+  const sendAttachment = async () => {
+    if (!pendingAttachment || sending) return;
+    await stopAnySpeech();
+    const att = pendingAttachment;
+    const note = input.trim();
+    const optimisticText =
+      note ||
+      `Analyze this ${att.mimeType === 'application/pdf' ? 'PDF document' : 'image'} (${att.name}) and tell me the key details.`;
+    const optimisticId = `tmp_att_${Date.now()}`;
+    const localPreviewAtt: ChatAttachment = {
+      url: '',
+      local_uri: att.uri,
+      resource_type: att.mimeType.startsWith('image/') ? 'image' : 'raw',
+      mime_type: att.mimeType,
+      original_name: att.name,
+      size: att.size,
+      storage: 'ephemeral',
+    };
+
+    setPendingAttachment(null);
+    setInput('');
+    setErrorMsg('');
+    setSending(true);
+    setMood('thinking');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+    setMessages((prev) => [
+      ...prev,
+      { id: optimisticId, role: 'user', content: optimisticText, attachments: [localPreviewAtt] },
+    ]);
+    scrollToEnd();
+
+    try {
+      const token = await getStoredToken();
+      const form = new FormData();
+      if (sessionId) form.append('session_id', sessionId);
+      form.append('message', note);
+      form.append('speak', 'false');
+      await appendFileToFormData(form, 'file', {
+        uri: att.uri,
+        name: att.name,
+        type: att.mimeType,
+        file: att.file,
+      });
+
+      const response = await fetch(`${API_BASE_URL}/api/chat/upload`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Could not analyze attachment.');
+
+      setSessionId(data.session_id);
+      setMessages((prev) => [
+        ...prev.map((m) => (m.id === optimisticId && data.user_message ? data.user_message : m)),
+        data.message,
+      ]);
+      setMood(data.message.mood || 'happy');
+      playFeedback('success');
+      scrollToEnd();
+
+      if (data.did_mutate_finance) {
+        fetchDashboard();
+      }
+      loadSessions();
+    } catch (err: any) {
+      setMood('concerned');
+      setErrorMsg(err.message || 'Could not upload or read that file.');
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const openDocumentUrl = async (url?: string) => {
+    if (!url) {
+      setErrorMsg('File link unavailable (configure Cloudinary in backend/.env to save documents permanently).');
+      return;
+    }
+    try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } else {
+        await Linking.openURL(url);
+      }
+    } catch {
+      setErrorMsg('Could not open document link.');
+    }
+  };
+
+  const pickEditAttachment = async (kind: 'image' | 'pdf') => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type:
+          kind === 'image'
+            ? ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/*']
+            : ['application/pdf'],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      const mimeType =
+        asset.mimeType ||
+        (kind === 'pdf' || asset.name.toLowerCase().endsWith('.pdf')
+          ? 'application/pdf'
+          : 'image/jpeg');
+      setEditNewAttachment({
+        uri: asset.uri,
+        name: asset.name,
+        mimeType,
+        size: asset.size,
+        file: (asset as any).file,
+      });
+      setEditKeepAttachment(false);
+      Haptics.selectionAsync().catch(() => {});
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not pick replacement file.');
+    }
+  };
+
+  const regenerateReply = async (msg: ChatMessage) => {
+    if (sending || msg.id.startsWith('tmp_')) return;
+    await stopAnySpeech();
+
+    // Immediately clear target reply (& anything newer) so user visibly sees it regenerate
+    const prevSnapshot = messages;
+    const targetIdx = messages.findIndex((m) => m.id === msg.id);
+    if (targetIdx !== -1) {
+      setMessages(messages.slice(0, targetIdx));
+    }
+
+    setSending(true);
+    setErrorMsg('');
+    setMood('thinking');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+    try {
+      const res = await apiRequest<{
+        removed_ids: string[];
+        message: ChatMessage;
+        did_mutate_finance: boolean;
+      }>(`/api/chat/messages/${msg.id}/regenerate`, { method: 'POST' });
+
+      const removed = new Set(res.removed_ids || [msg.id]);
+      setMessages([...prevSnapshot.filter((m) => !removed.has(m.id)), res.message]);
+      setMood(res.message.mood || 'happy');
+      playFeedback('success');
+      scrollToEnd();
+      if (res.did_mutate_finance) fetchDashboard();
+      loadSessions();
+    } catch (err: any) {
+      setMessages(prevSnapshot);
+      setMood('concerned');
+      setErrorMsg(err.message || 'Could not regenerate response.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const saveEditedMessage = async () => {
+    if (!editingMsg || sending) return;
+    if (!editDraft.trim() && !editNewAttachment && !(editKeepAttachment && editingMsg.attachments?.length)) {
+      return;
+    }
+    const target = editingMsg;
+    const newText = editDraft.trim();
+    const replacementFile = editNewAttachment;
+    const keepAtt = editKeepAttachment;
+
+    setEditingMsg(null);
+    setEditDraft('');
+    setEditNewAttachment(null);
+    setEditKeepAttachment(true);
+    await stopAnySpeech();
+
+    // Optimistically clear branch replies after edited message so regeneration feels crisp
+    const prevSnapshot = messages;
+    const targetIdx = messages.findIndex((m) => m.id === target.id);
+    if (targetIdx !== -1) {
+      const optAtt = replacementFile
+        ? [
+            {
+              url: '',
+              local_uri: replacementFile.uri,
+              resource_type: replacementFile.mimeType.startsWith('image/') ? 'image' : 'raw',
+              mime_type: replacementFile.mimeType,
+              original_name: replacementFile.name,
+              size: replacementFile.size,
+              storage: 'ephemeral' as const,
+            },
+          ]
+        : keepAtt
+        ? target.attachments || []
+        : [];
+      setMessages([
+        ...messages.slice(0, targetIdx),
+        { ...target, content: newText || target.content, attachments: optAtt },
+      ]);
+    }
+
+    setSending(true);
+    setErrorMsg('');
+    setMood('thinking');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+    try {
+      const token = await getStoredToken();
+      const form = new FormData();
+      form.append('content', newText);
+      form.append('keep_attachment', keepAtt ? 'true' : 'false');
+      if (replacementFile) {
+        await appendFileToFormData(form, 'file', {
+          uri: replacementFile.uri,
+          name: replacementFile.name,
+          type: replacementFile.mimeType,
+          file: replacementFile.file,
+        });
+      }
+
+      const response = await fetch(`${API_BASE_URL}/api/chat/messages/${target.id}/edit`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const res = await response.json();
+      if (!response.ok) throw new Error(res.detail || 'Could not edit message.');
+
+      const removed = new Set<string>(res.removed_ids || []);
+      const next: ChatMessage[] = [];
+      for (const m of prevSnapshot) {
+        if (m.id === target.id) {
+          next.push(res.user_message);
+          break;
+        }
+        if (!removed.has(m.id)) next.push(m);
+      }
+      next.push(res.message);
+      setMessages(next);
+      setMood(res.message.mood || 'happy');
+      playFeedback('success');
+      scrollToEnd();
+      if (res.did_mutate_finance) fetchDashboard();
+      loadSessions();
+    } catch (err: any) {
+      setMessages(prevSnapshot);
+      setMood('concerned');
+      setErrorMsg(err.message || 'Could not edit message.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const saveRenamedSession = async () => {
+    if (!renamingSession || !renameDraft.trim()) return;
+    const target = renamingSession;
+    const clean = renameDraft.trim();
+    setRenamingSession(null);
+    setRenameDraft('');
+    try {
+      await apiRequest(`/api/chat/sessions/${target.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: clean }),
+      });
+      setSessions((prev) =>
+        prev.map((s) => (s.id === target.id ? { ...s, title: clean } : s))
+      );
+      Haptics.selectionAsync().catch(() => {});
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not rename conversation.');
+    }
+  };
+
   const renderMessage = ({ item, index }: { item: ChatMessage; index: number }) => {
     const isUser = item.role === 'user';
     const isSpeaking = speakingId === item.id;
@@ -392,6 +754,63 @@ export default function NemoChatScreen() {
     return (
       <View style={[styles.msgWrap, isUser ? styles.msgWrapUser : styles.msgWrapBot]}>
         <View style={[styles.bubble, isUser ? { backgroundColor: colors.primary, borderBottomRightRadius: 5 } : { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderBottomLeftRadius: 5, ...Shadow.card }]}>
+          {item.attachments && item.attachments.length > 0 ? (
+            <View style={{ gap: 6, marginBottom: 6 }}>
+              {item.attachments.map((att, aIdx) => {
+                const isImg = att.mime_type?.startsWith('image/') || att.resource_type === 'image';
+                const imgSrc = att.url || att.local_uri;
+                if (isImg && imgSrc) {
+                  return (
+                    <Pressable
+                      key={`${item.id}_att_${aIdx}`}
+                      onPress={() => setPreviewImageUrl(imgSrc)}
+                      style={styles.msgImageWrap}
+                    >
+                      <Image
+                        source={{ uri: imgSrc }}
+                        style={styles.msgImage}
+                        contentFit="cover"
+                      />
+                      {att.storage === 'cloudinary' ? (
+                        <View style={styles.cloudChip}>
+                          <Text style={styles.cloudChipText}>SAVED</Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  );
+                }
+                return (
+                  <Pressable
+                    key={`${item.id}_att_${aIdx}`}
+                    style={[
+                      styles.docCardBubble,
+                      {
+                        backgroundColor: isUser ? 'rgba(255,255,255,0.18)' : colors.bg,
+                        borderColor: isUser ? 'rgba(255,255,255,0.28)' : colors.border,
+                      },
+                    ]}
+                    onPress={() => openDocumentUrl(att.url || att.local_uri)}
+                  >
+                    <View style={styles.docIconWrap}>
+                      <FileText size={16} color={isUser ? colors.onPrimary : colors.primary} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={[styles.docBubbleTitle, { color: isUser ? colors.onPrimary : colors.heroDark }]}
+                        numberOfLines={1}
+                      >
+                        {att.original_name}
+                      </Text>
+                      <Text style={[styles.docBubbleMeta, { color: isUser ? 'rgba(255,255,255,0.8)' : colors.textMuted }]}>
+                        {att.size ? `${(att.size / 1024).toFixed(1)} KB` : 'PDF'} · {att.url ? 'Tap to view' : 'Preview only'}
+                      </Text>
+                    </View>
+                    <ExternalLink size={14} color={isUser ? colors.onPrimary : colors.textMuted} />
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
           {isUser ? (
             <Text style={[styles.bubbleTextUser, { color: colors.onPrimary }]}>{item.content}</Text>
           ) : (
@@ -446,7 +865,7 @@ export default function NemoChatScreen() {
           </View>
         ) : null}
 
-        {/* Per-Message Action Bar (Speak / Stop & Copy) */}
+        {/* Per-Message Action Bar (Speak / Stop, Regenerate, Edit & Copy) */}
         {!isUser ? (
           <View style={styles.msgActions}>
             <Pressable
@@ -466,6 +885,15 @@ export default function NemoChatScreen() {
               </Text>
             </Pressable>
 
+            <Pressable
+              style={styles.msgActionIconBtn}
+              disabled={sending}
+              onPress={() => regenerateReply(item)}
+              accessibilityLabel="Regenerate reply"
+            >
+              <RefreshCw size={13} color={Colors.textMuted} />
+            </Pressable>
+
             {Platform.OS === 'web' ? (
               <Pressable
                 style={styles.msgActionIconBtn}
@@ -480,7 +908,39 @@ export default function NemoChatScreen() {
               </Pressable>
             ) : null}
           </View>
-        ) : null}
+        ) : (
+          <View style={[styles.msgActions, { justifyContent: 'flex-end' }]}>
+            {!item.id.startsWith('tmp_') ? (
+              <Pressable
+                style={styles.msgActionIconBtn}
+                disabled={sending}
+                onPress={() => {
+                  setEditingMsg(item);
+                  setEditDraft(item.content);
+                  setEditKeepAttachment(Boolean(item.attachments?.length));
+                  setEditNewAttachment(null);
+                  focusInputAtEnd(editInputRef, item.content);
+                }}
+                accessibilityLabel="Edit message"
+              >
+                <Pencil size={12} color={Colors.textMuted} />
+              </Pressable>
+            ) : null}
+            {Platform.OS === 'web' ? (
+              <Pressable
+                style={styles.msgActionIconBtn}
+                onPress={() => copyMessageText(item)}
+                accessibilityLabel="Copy message"
+              >
+                {isCopied ? (
+                  <Check size={12} color={Colors.success} />
+                ) : (
+                  <Copy size={12} color={Colors.textMuted} />
+                )}
+              </Pressable>
+            ) : null}
+          </View>
+        )}
 
         {/* Contextual Follow-Up Chips below latest Nemo reply */}
         {!isUser && isLast && !sending && item.follow_ups && item.follow_ups.length > 0 ? (
@@ -617,6 +1077,39 @@ export default function NemoChatScreen() {
 
         {/* Composer positioned cleanly above floating tab bar */}
         <View style={[styles.composerWrap, { paddingBottom: tabBarClearance, backgroundColor: colors.bg }]}>
+          {pendingAttachment ? (
+            <View style={[styles.pendingStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              {pendingAttachment.mimeType.startsWith('image/') ? (
+                <Image
+                  source={{ uri: pendingAttachment.uri }}
+                  style={styles.pendingThumb}
+                  contentFit="cover"
+                />
+              ) : (
+                <View style={[styles.pendingPdfBox, { backgroundColor: colors.primarySoft }]}>
+                  <FileText size={18} color={colors.primary} />
+                </View>
+              )}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.pendingName, { color: colors.heroDark }]} numberOfLines={1}>
+                  {pendingAttachment.name}
+                </Text>
+                <Text style={[styles.pendingMeta, { color: colors.textMuted }]}>
+                  {pendingAttachment.mimeType === 'application/pdf' ? 'PDF Document' : 'Image'}
+                  {pendingAttachment.size ? ` · ${(pendingAttachment.size / 1024).toFixed(1)} KB` : ''}
+                  {' · Ready to analyze'}
+                </Text>
+              </View>
+              <Pressable
+                hitSlop={8}
+                style={[styles.pendingRemove, { backgroundColor: colors.surfaceMuted }]}
+                onPress={() => setPendingAttachment(null)}
+              >
+                <X size={14} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+          ) : null}
+
           <View style={[styles.composer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             {recording ? (
               <View style={styles.recordingBar}>
@@ -633,19 +1126,39 @@ export default function NemoChatScreen() {
               </View>
             ) : (
               <>
+                <Pressable
+                  style={[styles.attachBtn, { backgroundColor: colors.surfaceMuted }]}
+                  disabled={sending}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setAttachSheetOpen(true);
+                  }}
+                  accessibilityLabel="Attach image or PDF document"
+                >
+                  <Plus size={19} color={colors.heroDark} />
+                </Pressable>
+
                 <TextInput
                   style={[styles.textInput, { color: colors.text }]}
-                  placeholder={`Ask Nemo or "Log ${symbol}250 lunch"...`}
+                  placeholder={
+                    pendingAttachment
+                      ? 'Add a question (optional)...'
+                      : `Ask Nemo or "Log ${symbol}250 lunch"...`
+                  }
                   placeholderTextColor={colors.textMuted}
                   value={input}
                   onChangeText={setInput}
                   editable={!sending}
-                  onSubmitEditing={() => sendText()}
+                  onSubmitEditing={() => (pendingAttachment ? sendAttachment() : sendText())}
                   returnKeyType="send"
                 />
 
-                {input.trim().length > 0 ? (
-                  <Pressable style={[styles.sendBtn, { backgroundColor: colors.primary }]} onPress={() => sendText()} disabled={sending}>
+                {input.trim().length > 0 || pendingAttachment ? (
+                  <Pressable
+                    style={[styles.sendBtn, { backgroundColor: colors.primary }]}
+                    onPress={() => (pendingAttachment ? sendAttachment() : sendText())}
+                    disabled={sending}
+                  >
                     {sending ? (
                       <ActivityIndicator color={colors.onPrimary} size="small" />
                     ) : (
@@ -672,6 +1185,253 @@ export default function NemoChatScreen() {
       </KeyboardAvoidingView>
 
       {/* Conversation History Modal */}
+      <Modal
+        visible={attachSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAttachSheetOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setAttachSheetOpen(false)} />
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+            <View style={styles.historyHead}>
+              <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Attach to Nemo</Text>
+              <Pressable onPress={() => setAttachSheetOpen(false)} hitSlop={8}>
+                <X size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.attachSub, { color: colors.textMuted }]}>
+              Upload receipts, payment screenshots, invoices, or bank statement PDFs.
+            </Text>
+
+            <Pressable
+              style={[styles.attachOption, { backgroundColor: colors.bg, borderColor: colors.border }]}
+              onPress={() => pickAttachment('image')}
+            >
+              <View style={[styles.attachOptIcon, { backgroundColor: colors.primarySoft }]}>
+                <ImageIcon size={20} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.attachOptTitle, { color: colors.heroDark }]}>Image / Receipt Screenshot</Text>
+                <Text style={[styles.attachOptSub, { color: colors.textMuted }]}>JPG, PNG, WebP · up to 10 MB</Text>
+              </View>
+            </Pressable>
+
+            <Pressable
+              style={[styles.attachOption, { backgroundColor: colors.bg, borderColor: colors.border }]}
+              onPress={() => pickAttachment('pdf')}
+            >
+              <View style={[styles.attachOptIcon, { backgroundColor: colors.indigoSoft }]}>
+                <FileText size={20} color={colors.indigo} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.attachOptTitle, { color: colors.heroDark }]}>PDF / Bank Statement</Text>
+                <Text style={[styles.attachOptSub, { color: colors.textMuted }]}>Bills, payslips & statements · up to 10 MB</Text>
+              </View>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Edit Message Modal */}
+      <Modal
+        visible={Boolean(editingMsg)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingMsg(null)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditingMsg(null)} />
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+            <View style={styles.historyHead}>
+              <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Edit message</Text>
+              <Pressable onPress={() => setEditingMsg(null)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.attachSub, { color: colors.textMuted }]}>
+              Update your text or attachment — Nemo refreshes its reply from this point forward.
+            </Text>
+
+            {/* Existing or Replacement Attachment Preview inside Edit Modal */}
+            {editNewAttachment ? (
+              <View style={[styles.pendingStrip, { backgroundColor: colors.bg, borderColor: colors.primary, marginBottom: 2 }]}>
+                {editNewAttachment.mimeType.startsWith('image/') ? (
+                  <Image source={{ uri: editNewAttachment.uri }} style={styles.pendingThumb} contentFit="cover" />
+                ) : (
+                  <View style={[styles.pendingPdfBox, { backgroundColor: colors.indigoSoft }]}>
+                    <FileText size={18} color={colors.indigo} />
+                  </View>
+                )}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.pendingName, { color: colors.heroDark }]} numberOfLines={1}>
+                    {editNewAttachment.name}
+                  </Text>
+                  <Text style={[styles.pendingMeta, { color: colors.primary }]}>New attachment selected</Text>
+                </View>
+                <Pressable
+                  hitSlop={8}
+                  style={[styles.pendingRemove, { backgroundColor: colors.surfaceMuted }]}
+                  onPress={() => setEditNewAttachment(null)}
+                >
+                  <X size={14} color={colors.textSecondary} />
+                </Pressable>
+              </View>
+            ) : editKeepAttachment && editingMsg?.attachments && editingMsg.attachments.length > 0 ? (
+              <View style={[styles.pendingStrip, { backgroundColor: colors.bg, borderColor: colors.border, marginBottom: 2 }]}>
+                {editingMsg.attachments[0].mime_type?.startsWith('image/') ? (
+                  <Image
+                    source={{ uri: editingMsg.attachments[0].url || editingMsg.attachments[0].local_uri }}
+                    style={styles.pendingThumb}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.pendingPdfBox, { backgroundColor: colors.indigoSoft }]}>
+                    <FileText size={18} color={colors.indigo} />
+                  </View>
+                )}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.pendingName, { color: colors.heroDark }]} numberOfLines={1}>
+                    {editingMsg.attachments[0].original_name}
+                  </Text>
+                  <Text style={[styles.pendingMeta, { color: colors.textMuted }]}>Current attachment</Text>
+                </View>
+                <Pressable
+                  hitSlop={8}
+                  style={[styles.pendingRemove, { backgroundColor: colors.surfaceMuted }]}
+                  onPress={() => setEditKeepAttachment(false)}
+                >
+                  <X size={14} color={colors.danger} />
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Pressable
+                style={[styles.editAttachBtn, { backgroundColor: colors.bg, borderColor: colors.border }]}
+                onPress={() => pickEditAttachment('image')}
+              >
+                <ImageIcon size={14} color={colors.primary} />
+                <Text style={[styles.editAttachText, { color: colors.heroDark }]}>
+                  {editNewAttachment || (editKeepAttachment && editingMsg?.attachments?.length)
+                    ? 'Replace Image'
+                    : 'Add Image'}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[styles.editAttachBtn, { backgroundColor: colors.bg, borderColor: colors.border }]}
+                onPress={() => pickEditAttachment('pdf')}
+              >
+                <FileText size={14} color={colors.indigo} />
+                <Text style={[styles.editAttachText, { color: colors.heroDark }]}>
+                  {editNewAttachment || (editKeepAttachment && editingMsg?.attachments?.length)
+                    ? 'Replace PDF'
+                    : 'Add PDF'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <TextInput
+              ref={editInputRef}
+              style={[
+                styles.editInputBox,
+                { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text },
+              ]}
+              multiline
+              value={editDraft}
+              onChangeText={setEditDraft}
+              placeholder="Update your question..."
+              placeholderTextColor={colors.textMuted}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                style={[styles.editCancelBtn, { backgroundColor: colors.surfaceMuted }]}
+                onPress={() => setEditingMsg(null)}
+              >
+                <Text style={{ color: colors.textSecondary, fontWeight: '700', fontSize: 14 }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.editSaveBtn, { backgroundColor: colors.primary }]}
+                onPress={saveEditedMessage}
+                disabled={
+                  !editDraft.trim() &&
+                  !editNewAttachment &&
+                  !(editKeepAttachment && editingMsg?.attachments?.length)
+                }
+              >
+                <Text style={{ color: colors.onPrimary, fontWeight: '800', fontSize: 14 }}>Save & Regenerate</Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Rename Session Modal */}
+      <Modal
+        visible={Boolean(renamingSession)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRenamingSession(null)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setRenamingSession(null)} />
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+            <View style={styles.historyHead}>
+              <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Rename chat</Text>
+              <Pressable onPress={() => setRenamingSession(null)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <TextInput
+              ref={renameInputRef}
+              style={[
+                styles.editInputBox,
+                { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text, minHeight: 46 },
+              ]}
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              placeholder="e.g., March Budget Audit"
+              placeholderTextColor={colors.textMuted}
+              onSubmitEditing={saveRenamedSession}
+            />
+            <Pressable
+              style={[styles.editSaveBtn, { backgroundColor: colors.primary, flex: 0 }]}
+              onPress={saveRenamedSession}
+              disabled={!renameDraft.trim()}
+            >
+              <Text style={{ color: colors.onPrimary, fontWeight: '800', fontSize: 14 }}>Save Name</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Full-Screen Image Preview Lightbox */}
+      <Modal
+        visible={Boolean(previewImageUrl)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewImageUrl(null)}
+      >
+        <View style={styles.lightboxBackdrop}>
+          <Pressable style={styles.lightboxClose} onPress={() => setPreviewImageUrl(null)} hitSlop={10}>
+            <X size={24} color="#FFF" />
+          </Pressable>
+          {previewImageUrl ? (
+            <Image
+              source={{ uri: previewImageUrl }}
+              style={styles.lightboxImg}
+              contentFit="contain"
+            />
+          ) : null}
+        </View>
+      </Modal>
+
       <Modal
         visible={historyOpen}
         transparent
@@ -735,6 +1495,17 @@ export default function NemoChatScreen() {
                         {s.last_message || 'Tap to continue'}
                       </Text>
                     </View>
+                    <Pressable
+                      onPress={() => {
+                        setRenamingSession(s);
+                        setRenameDraft(s.title);
+                        focusInputAtEnd(renameInputRef, s.title);
+                      }}
+                      style={{ padding: 6 }}
+                      accessibilityLabel="Rename conversation"
+                    >
+                      <Pencil size={15} color={Colors.textSecondary} />
+                    </Pressable>
                     <Pressable onPress={() => removeSession(s.id)} style={{ padding: 6 }}>
                       <Trash2 size={16} color={Colors.danger} />
                     </Pressable>
@@ -944,15 +1715,152 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     padding: 6,
-    paddingLeft: 14,
+    paddingLeft: 8,
     backgroundColor: Colors.surface,
     borderRadius: Radius.full,
     borderWidth: 1,
     borderColor: Colors.border,
     ...Shadow.card,
   },
+  attachBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 8,
+    marginBottom: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  pendingThumb: { width: 42, height: 42, borderRadius: 10 },
+  pendingPdfBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingName: { fontSize: 13, fontWeight: '700' },
+  pendingMeta: { fontSize: 11, marginTop: 1 },
+  pendingRemove: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  msgImageWrap: { borderRadius: 12, overflow: 'hidden', position: 'relative' },
+  msgImage: { width: 210, height: 148, borderRadius: 12 },
+  cloudChip: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    backgroundColor: 'rgba(8,18,36,0.72)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  cloudChipText: { color: '#5EEAD4', fontSize: 8.5, fontWeight: '800', letterSpacing: 0.5 },
+  docCardBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    minWidth: 196,
+  },
+  docIconWrap: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  docBubbleTitle: { fontSize: 12.5, fontWeight: '700' },
+  docBubbleMeta: { fontSize: 10.5, marginTop: 1 },
+  attachSheet: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    padding: Spacing.lg,
+    gap: 10,
+  },
+  attachSub: { fontSize: 12.5, lineHeight: 18, marginBottom: 4 },
+  attachOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  attachOptIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachOptTitle: { fontSize: 14, fontWeight: '800' },
+  attachOptSub: { fontSize: 11.5, marginTop: 1 },
+  editAttachBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  editAttachText: { fontSize: 12, fontWeight: '700' },
+  editInputBox: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    minHeight: 86,
+    textAlignVertical: 'top',
+  },
+  editCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editSaveBtn: {
+    flex: 2,
+    paddingVertical: 13,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2,6,23,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  lightboxClose: {
+    position: 'absolute',
+    top: 44,
+    right: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
+  lightboxImg: { width: '100%', height: '78%' },
   textInput: {
     flex: 1,
+    minWidth: 0,
     paddingVertical: 8,
     fontSize: 14,
     color: Colors.text,

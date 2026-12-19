@@ -7,24 +7,96 @@ import * as Speech from 'expo-speech';
 let activeSound: Audio.Sound | null = null;
 let activeCancelCb: (() => void) | null = null;
 
-export function stripMarkdownForSpeech(text: string): string {
+function cleanSpeechLine(text: string): string {
   return (text || '')
-    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\b(?:summary|derived_metrics|overall_budget|profile|derived)\.[a-z_]+\b/gi, '')
+    .replace(/\s*\((?:actual|estimated|calculated|derived|new|from snapshot)[^)]*\)/gi, '')
+    .replace(/[\u2600-\u27BF\uE000-\uF8FF\u200d\ufe0f\u20e3]+/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/^\s*\|?[\s:\-|]+\|?\s*$/gm, ' ')
-    .replace(/\|/g, ', ')
-    .replace(/^\s{0,3}#{1,6}\s*/gm, '')
-    .replace(/^\s*>\s*/gm, '')
-    .replace(/^\s*[-*_]{3,}\s*$/gm, ' ')
-    .replace(/^\s*[-*•]\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
-    .replace(/,\s*,+/g, ', ')
-    .replace(/\n{2,}/g, '. ')
-    .replace(/\n/g, '. ')
+    .replace(/^\s{0,3}#{1,6}\s*/, '')
+    .replace(/^\s*>\s*/, '')
+    .replace(/^\s*[-*•]\s+/, '')
+    .replace(/₹\s*([\d,]+(?:\.\d+)?)\s*[kK]\b/g, '$1 thousand rupees')
+    .replace(/₹\s*([\d,]+(?:\.\d+)?)/g, '$1 rupees')
+    .replace(/\$\s*([\d,]+(?:\.\d+)?)\s*[kK]\b/g, '$1 thousand dollars')
+    .replace(/\$\s*([\d,]+(?:\.\d+)?)/g, '$1 dollars')
+    .replace(/%/g, ' percent')
+    .replace(/[→–—]/g, ', ')
+    .replace(/\/mo\b/g, ' per month')
+    .replace(/\/yr\b/g, ' per year')
+    .replace(/≈/g, 'about ')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/\s+([.,!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[ ,;]+|[ ,;]+$/g, '');
+}
+
+export function stripMarkdownForSpeech(text: string, maxChars = 380): string {
+  const raw = (text || '').replace(/```[\s\S]*?```/g, '');
+  const headlines: string[] = [];
+  const tips: string[] = [];
+  const bullets: string[] = [];
+  let hasTable = false;
+
+  for (const line of raw.split('\n')) {
+    const s = line.trim();
+    if (!s || /^[-*_]{3,}$/.test(s)) continue;
+    if (s.startsWith('|') || (s.match(/\|/g) || []).length >= 2) {
+      hasTable = true;
+      continue;
+    }
+    if (s.startsWith('>')) {
+      const c = cleanSpeechLine(s);
+      if (c) tips.push(c);
+    } else if (/^#{1,6}\s+/.test(s)) {
+      continue;
+    } else if (/^[-*•]\s+/.test(s)) {
+      const c = cleanSpeechLine(s);
+      if (c && c.length <= 130) bullets.push(c);
+    } else {
+      const c = cleanSpeechLine(s);
+      if (c && !c.toLowerCase().startsWith('numbers are calculated')) {
+        headlines.push(c);
+      }
+    }
+  }
+
+  const chosen: string[] = [];
+  if (headlines[0]) chosen.push(headlines[0]);
+  if (hasTable && chosen.join(' ').length < 110) {
+    chosen.push("I've put the full breakdown in a table on your screen.");
+  }
+  if (bullets.length > 0 && chosen.join(' ').length < 200) {
+    for (const b of bullets.slice(0, 2)) {
+      if (chosen.join(' ').length + b.length < maxChars - 80) chosen.push(b);
+    }
+  }
+  if (tips[0]) chosen.push(tips[0]);
+  if (headlines.length > 1) {
+    const tail = headlines[headlines.length - 1];
+    if (!chosen.includes(tail) && chosen.join(' ').length + tail.length <= maxChars + 40) {
+      chosen.push(tail);
+    }
+  }
+
+  let joined = chosen
+    .filter(Boolean)
+    .map((p) => (p.endsWith('?') || p.endsWith('!') ? p : p.replace(/[.!?]+$/, '')))
+    .join('. ')
+    .replace(/([?!])\.\s*/g, '$1 ')
     .replace(/\s{2,}/g, ' ')
     .trim();
+
+  if (joined.length > maxChars) {
+    const cut = joined.slice(0, maxChars);
+    const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
+    joined = stop > 120 ? cut.slice(0, stop + 1).trim() : `${cut.split(' ').slice(0, -1).join(' ')}.`;
+  }
+  return joined;
 }
 
 export async function stopNemoSpeech() {

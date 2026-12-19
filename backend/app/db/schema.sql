@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     content TEXT NOT NULL,
     mood TEXT DEFAULT 'idle',
     tool_actions JSONB DEFAULT '[]'::jsonb,
+    attachments JSONB DEFAULT '[]'::jsonb,
+    follow_ups JSONB DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at ASC);
@@ -106,3 +108,19 @@ CREATE TABLE IF NOT EXISTS notification_prefs (
     spending_alert_threshold INT NOT NULL DEFAULT 80,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 8. Uploaded Documents & Receipts (Cloudinary)
+CREATE TABLE IF NOT EXISTS uploaded_documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK (purpose IN ('statement', 'chat_receipt', 'chat_document')),
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size INT NOT NULL DEFAULT 0,
+    cloudinary_url TEXT NOT NULL,
+    cloudinary_public_id TEXT NOT NULL,
+    resource_type TEXT NOT NULL DEFAULT 'raw',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_uploaded_documents_user ON uploaded_documents(user_id, created_at DESC);

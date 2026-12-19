@@ -1,9 +1,7 @@
 # backend/app/services/llm_service.py
 import json
-from groq import AsyncGroq
-from app.core.config import settings
+from app.services.ai_fallback import groq_chat_with_fallback
 
-groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
 MODEL_NAME = "llama-3.3-70b-versatile"
 
 STEP_SCHEMAS = {
@@ -89,8 +87,8 @@ Return STRICT JSON:
 
     user_prompt = f"Current saved draft: {json.dumps(current_draft)}\nUser said: \"{transcript}\""
 
-    completion = await groq_client.chat.completions.create(
-        model=MODEL_NAME,
+    completion, _used_model = await groq_chat_with_fallback(
+        primary_model=MODEL_NAME,
         temperature=0.2,
         response_format={"type": "json_object"},
         messages=[

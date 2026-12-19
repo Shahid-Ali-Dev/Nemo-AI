@@ -187,6 +187,46 @@ function isNumericCell(val: string): boolean {
   return cleaned.length > 0 && /^\d+(\.\d+)?$/.test(cleaned);
 }
 
+function stripMdForMeasure(val: string): string {
+  return (val || '').replace(/(\*\*|__|`|\*)/g, '').trim();
+}
+
+function computeTableLayout(headers: string[], rows: string[][]) {
+  const colCount = headers.length;
+  const colWidths: number[] = [];
+  const colAligns: ('left' | 'right')[] = [];
+
+  for (let ci = 0; ci < colCount; ci++) {
+    let maxLen = stripMdForMeasure(headers[ci]).length;
+    let numericCount = 0;
+    let nonEmptyCount = 0;
+
+    for (const row of rows) {
+      const raw = row[ci] || '';
+      const clean = stripMdForMeasure(raw);
+      if (clean) {
+        nonEmptyCount++;
+        if (isNumericCell(raw)) numericCount++;
+      }
+      if (clean.length > maxLen) maxLen = clean.length;
+    }
+
+    // Clamp fixed widths so columns stay synchronized across header + every body row
+    const minW = ci === 0 ? 102 : 76;
+    const maxW = ci === 0 ? 176 : 148;
+    const estimated = Math.round(maxLen * 7.6 + 18);
+    colWidths.push(Math.min(maxW, Math.max(minW, estimated)));
+
+    const isRight = ci > 0 && nonEmptyCount > 0 && numericCount >= Math.ceil(nonEmptyCount / 2);
+    colAligns.push(isRight ? 'right' : 'left');
+  }
+
+  const gap = 10;
+  const padX = 20;
+  const totalWidth = colWidths.reduce((s, w) => s + w, 0) + Math.max(colCount - 1, 0) * gap + padX;
+  return { colWidths, colAligns, totalWidth };
+}
+
 interface Props {
   content: string;
 }
@@ -260,6 +300,7 @@ export function MarkdownMessage({ content }: Props) {
         }
 
         if (block.type === 'table') {
+          const { colWidths, colAligns, totalWidth } = computeTableLayout(block.headers, block.rows);
           return (
             <ScrollView
               key={key}
@@ -267,18 +308,23 @@ export function MarkdownMessage({ content }: Props) {
               showsHorizontalScrollIndicator={false}
               style={styles.tableScroll}
             >
-              <View style={[styles.table, { borderColor: colors.border }]}>
+              <View style={[styles.table, { borderColor: colors.border, width: totalWidth }]}>
                 <View style={[styles.tableHeaderRow, { backgroundColor: isDark ? '#1A2B48' : '#0B162C' }]}>
                   {block.headers.map((h, ci) => (
                     <Text
                       key={`${key}_h_${ci}`}
+                      numberOfLines={2}
                       style={[
                         styles.tableHeaderCell,
-                        ci === 0 && styles.tableColFirst,
-                        ci > 0 && styles.tableColOther,
+                        {
+                          width: colWidths[ci],
+                          textAlign: colAligns[ci],
+                          flexShrink: 0,
+                          flexGrow: 0,
+                        },
                       ]}
                     >
-                      {h.replace(/\*\*/g, '')}
+                      {stripMdForMeasure(h)}
                     </Text>
                   ))}
                 </View>
@@ -301,13 +347,17 @@ export function MarkdownMessage({ content }: Props) {
                           key={`${key}_c_${ri}_${ci}`}
                           style={[
                             styles.tableCell,
-                            { color: numeric ? colors.heroDark : colors.text },
-                            ci === 0 && styles.tableColFirst,
-                            ci > 0 && styles.tableColOther,
+                            {
+                              color: numeric ? colors.heroDark : colors.text,
+                              width: colWidths[ci],
+                              textAlign: colAligns[ci],
+                              flexShrink: 0,
+                              flexGrow: 0,
+                            },
                             numeric && styles.tableCellNumeric,
                           ]}
                         >
-                          {renderInline(cellVal, [styles.tableCell, { color: colors.text }], `${key}_${ri}_${ci}`, colors)}
+                          {renderInline(cellVal, [styles.tableCell, { color: numeric ? colors.heroDark : colors.text }], `${key}_${ri}_${ci}`, colors)}
                         </Text>
                       );
                     })}
@@ -377,11 +427,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     overflow: 'hidden',
-    minWidth: '100%',
   },
   tableHeaderRow: {
     flexDirection: 'row',
-    paddingVertical: 7,
+    alignItems: 'center',
+    paddingVertical: 8,
     paddingHorizontal: 10,
     gap: 10,
   },
@@ -394,13 +444,12 @@ const styles = StyleSheet.create({
   },
   tableRow: {
     flexDirection: 'row',
-    paddingVertical: 7,
+    alignItems: 'flex-start',
+    paddingVertical: 7.5,
     paddingHorizontal: 10,
     borderTopWidth: 1,
     gap: 10,
   },
   tableCell: { fontSize: 12.5, lineHeight: 17 },
   tableCellNumeric: { fontWeight: '700', fontVariant: ['tabular-nums'] },
-  tableColFirst: { minWidth: 104, maxWidth: 140, flexShrink: 0 },
-  tableColOther: { minWidth: 68, textAlign: 'right' },
 });

@@ -56,6 +56,7 @@ export default function RootLayout() {
         <Stack.Screen name="(onboarding)" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="subscriptions" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="documents" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="notification-settings" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="live-voice" options={{ animation: 'slide_from_bottom', presentation: 'fullScreenModal' }} />

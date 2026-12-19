@@ -55,3 +55,17 @@ async def get_current_user_id(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
         )
+
+
+async def get_optional_user_id(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> str | None:
+    if credentials is None or not credentials.credentials:
+        return None
+    try:
+        payload = jwt.decode(
+            credentials.credentials, settings.JWT_SECRET, algorithms=["HS256"]
+        )
+        return payload.get("sub")
+    except jwt.PyJWTError:
+        return None

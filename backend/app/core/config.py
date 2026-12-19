@@ -11,9 +11,18 @@ class Settings(BaseSettings):
     JWT_EXPIRE_DAYS: int = 30
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+    GROQ_FALLBACK_MODELS: str = "llama-3.3-70b-versatile,llama-3.1-8b-instant"
     GEMINI_API_KEY: str = ""
+    GEMINI_MODELS: str = (
+        "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash,"
+        "gemini-3.6-flash,gemini-3-flash-preview,gemini-2.5-flash-lite"
+    )
     PLAID_CLIENT_ID: str = ""
     PLAID_SECRET: str = ""
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+    CLOUDINARY_URL: str = ""
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),

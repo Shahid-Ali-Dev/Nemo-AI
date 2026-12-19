@@ -371,6 +371,20 @@ export default function SettingsScreen() {
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => router.push('/documents' as any)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
+              <FileText size={16} color={colors.indigo} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Saved Documents & Receipts</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Cloud-archived PDFs & chat images</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
             onPress={() => router.push('/(onboarding)')}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.surfaceMuted }]}>

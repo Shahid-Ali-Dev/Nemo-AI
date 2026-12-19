@@ -1,11 +1,15 @@
 # backend/app/services/agent_service.py
+import asyncio
 import calendar
 import json
+import logging
 from datetime import date
 import asyncpg
-from groq import AsyncGroq
 from app.core.config import settings
+from app.services.ai_fallback import gemini_text_fallback, groq_chat_with_fallback
 from app.services.finance_service import compute_financial_snapshot
+
+logger = logging.getLogger("nemo.agent")
 
 CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
 
@@ -23,8 +27,6 @@ def _parse_json_safe(val, default):
         except json.JSONDecodeError:
             return default
     return val
-
-groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
 
 ALLOWED_PROFILE_FIELDS = {
     "monthly_income": "monthly_income",
@@ -428,67 +430,69 @@ async def run_nemo_agent(
     }
 
     compact_context = {
-        "user_name": snapshot["user_name"],
+        "user": snapshot["user_name"],
         "currency": snapshot["currency"],
-        "currency_symbol": sym,
+        "sym": sym,
         "month": snapshot["month_key"],
         "profile": user_profile_meta,
         "summary": summary,
-        "derived_metrics": derived_metrics,
+        "derived": derived_metrics,
         "overall_budget": overall_budget,
-        "category_budgets": snapshot["category_budgets"],
-        "expense_breakdown": snapshot["expense_breakdown"],
-        "recurring_subscriptions": [
-            {"description": t["description"], "amount": t["amount"], "category": t["category"]}
+        "cat_budgets": snapshot["category_budgets"],
+        "breakdown": snapshot["expense_breakdown"],
+        "recurring": [
+            {"name": t["description"], "amt": t["amount"], "cat": t["category"]}
             for t in snapshot["recurring_transactions"]
         ],
-        "savings_goals": snapshot["savings_goals"],
-        "recent_transactions": snapshot["recent_transactions"][:10],
+        "goals": snapshot["savings_goals"],
+        "recent_txns": snapshot["recent_transactions"][:6],
     }
 
-    system_prompt = f"""You are Nemo, a sharp, friendly, trustworthy personal finance AI companion.
-Today's date is {today.isoformat()} ({days_left} days left in this month). Always format money with `{sym}` (user currency: {snapshot['currency']}).
+    system_prompt = f"""You are Nemo, a warm, sharp personal finance companion.
+Date: {today.isoformat()} ({days_left} days left in month). Currency: {snapshot['currency']} ({sym}).
 
-STRICT GROUNDING & ACCURACY RULES:
-1. Use **ONLY** figures present in the LIVE FINANCIAL SNAPSHOT JSON below. NEVER invent transactions, merchants, balances, or percentages.
-2. Always distinguish provenance accurately: label figures as `(actual)`, `(estimated)`, or `(calculated)` when reporting income, expenses, or balance.
-3. Rely on `derived_metrics` for percentages, daily spend, and recurring totals instead of estimating mentally.
-4. When data is missing (e.g., no transactions or no budget set), say so clearly and ask one crisp clarifying question or offer to set it up.
-5. Whenever the user asks to log income/expenses, update budgets, create/contribute to savings goals, update profile numbers, or check affordability, IMMEDIATELY invoke the matching tool.
+ACCURACY & HONESTY RULES:
+- Use ONLY numbers from the JSON snapshot (or attachment text when provided). Never invent figures.
+- NEVER print internal JSON key names (like `summary.total_income`, `derived_metrics.safe_daily_spend`, or `overall_budget.remaining`). Write plain human labels ("Monthly income", "Safe daily spend", "Budget left").
+- Mention provenance naturally only where helpful (e.g., "estimated income", "based on logged spend so far") — do NOT append `(actual)`, `(derived)`, or `(calculated)` after every row.
+- If logged expenses are tiny vs. income (e.g., <10% of income), qualify the savings rate as "based on logged expenses so far" instead of calling it a 98% savings rate.
+- When user asks about an uploaded PDF/image, answer about **that attachment's contents first** — do not dump the full dashboard snapshot.
+- Invoke the matching tool immediately whenever the user asks to log a transaction, set a budget, manage a goal, update profile numbers, or check affordability.
 
-MARKDOWN FORMATTING RULES (VERY IMPORTANT):
-- Format answers with clean, scannable **Markdown** so they look great on mobile:
-  - Start with a concise **1–2 line direct answer** (headline + bold key figure).
-  - Use a compact **Markdown table** (`| Category | Amount | Share |`) whenever comparing 2+ categories, budgets, goals, or subscriptions.
-  - Use `### Section` headings sparingly for multi-part answers.
-  - Use concise `-` bullet points for action steps or highlights.
-  - Use a single `> Tip:` or `> Heads up:` blockquote for the #1 takeaway or warning.
-  - Never write dense paragraphs or generic motivational fluff. Keep it crisp, personal, and tied to their goals/challenges.
-  - End with **1 specific next step** the user can ask you to execute right now (e.g., "Want me to set a {sym}... budget?").
+CONCISE, SCANNABLE STYLE (keep tokens lean, never truncate):
+- Simple greeting / "who are you": 2–4 friendly sentences, no table.
+- Log/budget action confirmation: 1–2 crisp lines with the updated remaining budget & daily safe spend, optional tiny tip, NO table.
+- Comparisons / debt plans / audits: 1-line headline + compact table (max 5 rows, 2–3 short columns) + 2–4 brief bullets + one `> Tip:` line + one short next-step question.
+- Never write walls of text or repetitive filler. Always finish your thought cleanly.
 
-RECENT PAST CONVERSATIONS (cross-session memory):
-{chr(10).join(past_topics) if past_topics else 'None yet.'}
-
-LIVE FINANCIAL SNAPSHOT JSON:
-{json.dumps(compact_context)}"""
+PAST CHATS: {'; '.join(past_topics) if past_topics else 'None'}
+SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
 
     messages = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_message}]
 
-    # 2. First LLM call (with tools enabled)
-    first_resp = await groq_client.chat.completions.create(
-        model=settings.GROQ_MODEL,
-        messages=messages,
-        tools=NEMO_TOOLS,
-        tool_choice="auto",
-        temperature=0.25,
-        max_tokens=900,
-    )
-    assistant_msg = first_resp.choices[0].message
+    # 2. First LLM call (with tools enabled + automatic Groq fallback + Gemini emergency fallback)
     tool_actions: list[dict] = []
     did_mutate_finance = False
+    assistant_msg = None
+
+    try:
+        first_resp, _used_model = await groq_chat_with_fallback(
+            messages=messages,
+            tools=NEMO_TOOLS,
+            tool_choice="auto",
+            temperature=0.25,
+            max_tokens=1024,
+        )
+        assistant_msg = first_resp.choices[0].message
+    except Exception as groq_exc:
+        logger.warning("All Groq models failed (%s); falling back to Gemini text.", str(groq_exc)[:140])
+        reply_text, _gem_model = await asyncio.to_thread(
+            gemini_text_fallback, messages, 0.25, 1024
+        )
+        reply_text = reply_text or "I'm here! Ask me anything about your monthly budget or expenses."
 
     # 3. Execute requested tool calls and run grounded follow-up response
-    if assistant_msg.tool_calls:
+    if assistant_msg is not None and assistant_msg.tool_calls:
         messages.append(
             {
                 "role": "assistant",
@@ -524,14 +528,56 @@ LIVE FINANCIAL SNAPSHOT JSON:
                 }
             )
 
-        second_resp = await groq_client.chat.completions.create(
-            model=settings.GROQ_MODEL,
-            messages=messages,
-            temperature=0.25,
-            max_tokens=850,
-        )
-        reply_text = (second_resp.choices[0].message.content or "").strip()
-    else:
+        # Re-compute fresh post-mutation snapshot so follow-up numbers are 100% consistent
+        if did_mutate_finance:
+            try:
+                fresh = await compute_financial_snapshot(conn, user_id, today.strftime("%Y-%m"))
+                fresh_s = fresh["summary"]
+                fresh_ob = fresh["overall_budget"]
+                fresh_pool = (
+                    min(float(fresh_s["available_balance"]), float(fresh_ob["remaining"]))
+                    if fresh_ob
+                    else float(fresh_s["available_balance"])
+                )
+                post_update = {
+                    "total_expenses": fresh_s["total_expenses"],
+                    "available_balance": fresh_s["available_balance"],
+                    "overall_budget_spent": fresh_ob["spent"] if fresh_ob else None,
+                    "overall_budget_remaining": fresh_ob["remaining"] if fresh_ob else None,
+                    "overall_budget_pct_used": fresh_ob["percent_used"] if fresh_ob else None,
+                    "safe_daily_spend": round(max(fresh_pool, 0.0) / days_left, 2),
+                    "days_left": days_left,
+                }
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            f"UPDATED POST-ACTION FIGURES (use ONLY these, discard stale values): "
+                            f"{json.dumps(post_update, separators=(',', ':'))}. "
+                            f"Reply briefly in 1–3 crisp lines + one optional tip. No large table."
+                        ),
+                    }
+                )
+                snapshot = fresh
+            except Exception:
+                pass
+
+        try:
+            second_resp, _used_model2 = await groq_chat_with_fallback(
+                messages=messages,
+                temperature=0.25,
+                max_tokens=900,
+            )
+            reply_text = (second_resp.choices[0].message.content or "").strip()
+        except Exception as groq_exc2:
+            logger.warning("Groq follow-up failed (%s); falling back to Gemini text.", str(groq_exc2)[:140])
+            reply_text, _gem_model = await asyncio.to_thread(
+                gemini_text_fallback,
+                [m for m in messages if m.get("role") in ("system", "user", "assistant")],
+                0.25,
+                900,
+            )
+    elif assistant_msg is not None:
         reply_text = (assistant_msg.content or "I'm here! Ask me anything about your monthly budget or expenses.").strip()
 
     # 4. Determine reactive Nemo Mood
