@@ -17,32 +17,38 @@ import {
 } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from '../src/components/NemoMascot';
 import { useAuthStore } from '../src/store/authStore';
-import { Colors, Radius, Shadow, Spacing } from '../src/theme/tokens';
+import { useTheme } from '../src/theme/useTheme';
+import { Radius, Shadow, Spacing, ThemeColors } from '../src/theme/tokens';
 
 const SHOWCASE_STATES: {
   mood: NemoMood;
   caption: string;
-  accent: string;
+  accentLight: string;
+  accentDark: string;
 }[] = [
   {
     mood: 'happy',
     caption: "Hey! I'm Nemo, your money buddy",
-    accent: '#34D399',
+    accentLight: '#059669',
+    accentDark: '#34D399',
   },
   {
     mood: 'listening',
     caption: 'Tell me your income or expenses by voice',
-    accent: '#FF8A70',
+    accentLight: '#F06449',
+    accentDark: '#FF8A70',
   },
   {
     mood: 'thinking',
     caption: 'Spotting sneaky subscriptions for you',
-    accent: '#A5B4FC',
+    accentLight: '#4F46E5',
+    accentDark: '#A5B4FC',
   },
   {
     mood: 'idle',
     caption: "Tap me anytime — let's plan your month",
-    accent: '#5EEAD4',
+    accentLight: '#0D9488',
+    accentDark: '#5EEAD4',
   },
 ];
 
@@ -50,33 +56,42 @@ const AI_CAPABILITIES = [
   {
     title: 'Safe-to-spend balance',
     detail: 'Know what you can spend today',
-    accent: '#34D399',
-    bg: 'rgba(52,211,153,0.14)',
+    accentLight: '#059669',
+    bgLight: 'rgba(5,150,105,0.11)',
+    accentDark: '#34D399',
+    bgDark: 'rgba(52,211,153,0.14)',
     Icon: CheckCircle2,
   },
   {
     title: 'Subscription spotting',
     detail: 'Catch recurring bills early',
-    accent: '#FF8A70',
-    bg: 'rgba(255,138,112,0.14)',
+    accentLight: '#E0533C',
+    bgLight: 'rgba(240,100,73,0.11)',
+    accentDark: '#FF8A70',
+    bgDark: 'rgba(255,138,112,0.14)',
     Icon: Repeat,
   },
   {
     title: 'Goals & budget pacing',
     detail: 'Stay on track every week',
-    accent: '#5EEAD4',
-    bg: 'rgba(94,234,212,0.14)',
+    accentLight: '#0D9488',
+    bgLight: 'rgba(13,148,136,0.11)',
+    accentDark: '#5EEAD4',
+    bgDark: 'rgba(94,234,212,0.14)',
     Icon: Target,
   },
 ];
 
 export default function SplashWelcomeScreen() {
   const router = useRouter();
+  const { colors, isDark } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const { user, hydrated } = useAuthStore();
   const { height: screenHeight } = useWindowDimensions();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const glowTealId = `glowTeal_${uid}`;
   const glowCoralId = `glowCoral_${uid}`;
+  const baseGradId = `welcomeBg_${uid}`;
   const [stageIdx, setStageIdx] = useState(0);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState('');
@@ -134,9 +149,9 @@ export default function SplashWelcomeScreen() {
 
   return (
     <View style={styles.root}>
-      <StatusBar style="light" />
+      <StatusBar style={isDark ? 'light' : 'dark'} />
 
-      {/* Atmospheric midnight-teal radial backdrop (CSS on Web to prevent SVG defs glitches on logout) */}
+      {/* Atmospheric coastal mint-sky backdrop in light mode / midnight-ocean in dark mode */}
       <View
         pointerEvents="none"
         style={[
@@ -144,8 +159,9 @@ export default function SplashWelcomeScreen() {
           styles.backdropBase,
           Platform.OS === 'web' &&
             ({
-              backgroundImage:
-                'radial-gradient(ellipse 68% 40% at 50% 28%, rgba(14,165,164,0.42) 0%, rgba(14,58,74,0.28) 52%, rgba(8,18,36,0) 100%), radial-gradient(ellipse 42% 28% at 86% 12%, rgba(255,107,74,0.14) 0%, rgba(8,18,36,0) 100%)',
+              backgroundImage: isDark
+                ? 'radial-gradient(ellipse 68% 40% at 50% 28%, rgba(14,165,164,0.42) 0%, rgba(14,58,74,0.28) 52%, rgba(8,18,36,0) 100%), radial-gradient(ellipse 42% 28% at 86% 12%, rgba(255,107,74,0.14) 0%, rgba(8,18,36,0) 100%)'
+                : 'radial-gradient(ellipse 76% 48% at 50% 26%, rgba(94,234,212,0.42) 0%, rgba(219,244,242,0.5) 48%, rgba(242,248,252,0) 100%), radial-gradient(ellipse 48% 32% at 88% 10%, rgba(255,161,140,0.26) 0%, rgba(242,248,252,0) 100%), radial-gradient(ellipse 52% 36% at 10% 42%, rgba(165,180,252,0.2) 0%, rgba(242,248,252,0) 100%)',
             } as any),
         ]}
       >
@@ -153,23 +169,28 @@ export default function SplashWelcomeScreen() {
           {Platform.OS !== 'web' ? (
             <>
               <Defs>
-                <RadialGradient id={glowTealId} cx="50%" cy="28%" rx="60%" ry="36%" fx="50%" fy="28%">
-                  <Stop offset="0%" stopColor="#0EA5A4" stopOpacity="0.42" />
-                  <Stop offset="52%" stopColor="#0E3A4A" stopOpacity="0.28" />
-                  <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
+                <RadialGradient id={glowTealId} cx="50%" cy="28%" rx="62%" ry="38%" fx="50%" fy="28%">
+                  <Stop offset="0%" stopColor={isDark ? '#0EA5A4' : '#5EEAD4'} stopOpacity={isDark ? '0.42' : '0.42'} />
+                  <Stop offset="52%" stopColor={isDark ? '#0E3A4A' : '#CCFBF1'} stopOpacity={isDark ? '0.28' : '0.45'} />
+                  <Stop offset="100%" stopColor={isDark ? '#081224' : '#EFF7FB'} stopOpacity="0" />
                 </RadialGradient>
-                <RadialGradient id={glowCoralId} cx="86%" cy="12%" rx="38%" ry="24%" fx="86%" fy="12%">
-                  <Stop offset="0%" stopColor="#FF6B4A" stopOpacity="0.14" />
-                  <Stop offset="100%" stopColor="#081224" stopOpacity="0" />
+                <RadialGradient id={glowCoralId} cx="86%" cy="12%" rx="42%" ry="28%" fx="86%" fy="12%">
+                  <Stop offset="0%" stopColor={isDark ? '#FF6B4A' : '#FFA18C'} stopOpacity={isDark ? '0.14' : '0.24'} />
+                  <Stop offset="100%" stopColor={isDark ? '#081224' : '#EFF7FB'} stopOpacity="0" />
+                </RadialGradient>
+                <RadialGradient id={baseGradId} cx="12%" cy="42%" rx="48%" ry="34%" fx="12%" fy="42%">
+                  <Stop offset="0%" stopColor={isDark ? '#4F46E5' : '#C7D2FE'} stopOpacity={isDark ? '0.14' : '0.28'} />
+                  <Stop offset="100%" stopColor={isDark ? '#081224' : '#EFF7FB'} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect width="100%" height="100%" fill="#081224" />
+              <Rect width="100%" height="100%" fill={isDark ? '#081224' : '#EFF7FB'} />
               <Rect width="100%" height="100%" fill={`url(#${glowTealId})`} />
               <Rect width="100%" height="100%" fill={`url(#${glowCoralId})`} />
+              <Rect width="100%" height="100%" fill={`url(#${baseGradId})`} />
             </>
           ) : null}
-          <Circle cx="50%" cy="29%" r="108" stroke="rgba(94,234,212,0.12)" strokeWidth="1" fill="none" />
-          <Circle cx="50%" cy="29%" r="146" stroke="rgba(255,255,255,0.05)" strokeWidth="1" strokeDasharray="4 8" fill="none" />
+          <Circle cx="50%" cy="29%" r="108" stroke={colors.heroRingStroke} strokeWidth="1" fill="none" />
+          <Circle cx="50%" cy="29%" r="146" stroke={colors.heroRingDashStroke} strokeWidth="1" strokeDasharray="4 8" fill="none" />
         </Svg>
       </View>
 
@@ -177,11 +198,11 @@ export default function SplashWelcomeScreen() {
         {/* Top Brand Bar (dedicated z-layer so stage can never overlap it) */}
         <View style={styles.brandRow}>
           <View style={styles.brandPill}>
-            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#5EEAD4' }} />
+            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: isDark ? '#5EEAD4' : colors.primary }} />
             <Text style={styles.brandText}>nemo ai</Text>
           </View>
           <View style={styles.liveChip}>
-            <View style={[styles.liveDot, { backgroundColor: current.accent }]} />
+            <View style={[styles.liveDot, { backgroundColor: isDark ? current.accentDark : current.accentLight }]} />
             <Text style={styles.liveText}>Personal AI</Text>
           </View>
         </View>
@@ -204,7 +225,7 @@ export default function SplashWelcomeScreen() {
                 size={mascotSize}
                 showShadow
                 showEffects
-                darkSurface
+                darkSurface={isDark}
                 interactive
                 onPress={handleMascotTap}
               />
@@ -219,7 +240,7 @@ export default function SplashWelcomeScreen() {
                   onPress={() => handleDotPress(idx)}
                   style={[
                     styles.moodDot,
-                    idx === stageIdx && { width: 20, backgroundColor: item.accent },
+                    idx === stageIdx && { width: 20, backgroundColor: isDark ? item.accentDark : item.accentLight },
                   ]}
                 />
               ))}
@@ -229,7 +250,7 @@ export default function SplashWelcomeScreen() {
           {/* Clean Structured Capability List (hidden on compact phones so mascot + speech stay completely clear) */}
           {!isCompact ? (
             <View style={styles.capabilityCard}>
-              {AI_CAPABILITIES.map(({ title, detail, accent, bg, Icon }, idx) => (
+              {AI_CAPABILITIES.map(({ title, detail, accentLight, bgLight, accentDark, bgDark, Icon }, idx) => (
                 <View
                   key={title}
                   style={[
@@ -237,8 +258,8 @@ export default function SplashWelcomeScreen() {
                     idx > 0 && styles.capabilityRowBorder,
                   ]}
                 >
-                  <View style={[styles.capabilityIcon, { backgroundColor: bg }]}>
-                    <Icon size={15} color={accent} />
+                  <View style={[styles.capabilityIcon, { backgroundColor: isDark ? bgDark : bgLight }]}>
+                    <Icon size={15} color={isDark ? accentDark : accentLight} />
                   </View>
                   <View style={styles.capabilityTextWrap}>
                     <Text style={styles.capabilityTitle} numberOfLines={1}>
@@ -253,10 +274,10 @@ export default function SplashWelcomeScreen() {
             </View>
           ) : (
             <View style={styles.compactCapsRow}>
-              {AI_CAPABILITIES.map(({ title, accent, bg, Icon }) => (
+              {AI_CAPABILITIES.map(({ title, accentLight, bgLight, accentDark, bgDark, Icon }) => (
                 <View key={title} style={styles.compactCapPill}>
-                  <View style={[styles.compactCapIcon, { backgroundColor: bg }]}>
-                    <Icon size={11} color={accent} />
+                  <View style={[styles.compactCapIcon, { backgroundColor: isDark ? bgDark : bgLight }]}>
+                    <Icon size={11} color={isDark ? accentDark : accentLight} />
                   </View>
                   <Text style={styles.compactCapText} numberOfLines={1}>
                     {title.split(' ')[0]}
@@ -281,20 +302,20 @@ export default function SplashWelcomeScreen() {
 
           <View style={[styles.featureRow, isCompact && { marginTop: 12, marginBottom: 14 }]}>
             <View style={styles.featureTile}>
-              <View style={[styles.featureIcon, { backgroundColor: Colors.primarySoft }]}>
-                <Mic size={16} color={Colors.primary} />
+              <View style={[styles.featureIcon, { backgroundColor: colors.primarySoft }]}>
+                <Mic size={16} color={colors.primary} />
               </View>
               <Text style={styles.featureLabel}>Voice Setup</Text>
             </View>
             <View style={styles.featureTile}>
-              <View style={[styles.featureIcon, { backgroundColor: Colors.indigoSoft }]}>
-                <FileText size={16} color={Colors.indigo} />
+              <View style={[styles.featureIcon, { backgroundColor: colors.indigoSoft }]}>
+                <FileText size={16} color={colors.indigo} />
               </View>
               <Text style={styles.featureLabel}>Bank PDF AI</Text>
             </View>
             <View style={styles.featureTile}>
-              <View style={[styles.featureIcon, { backgroundColor: Colors.successSoft }]}>
-                <TrendingUp size={16} color={Colors.success} />
+              <View style={[styles.featureIcon, { backgroundColor: colors.successSoft }]}>
+                <TrendingUp size={16} color={colors.success} />
               </View>
               <Text style={styles.featureLabel}>Live Insights</Text>
             </View>
@@ -306,7 +327,7 @@ export default function SplashWelcomeScreen() {
           >
             <Text style={styles.primaryBtnText}>Start with Nemo</Text>
             <View style={styles.btnArrowWrap}>
-              <ArrowRight size={18} color={Colors.primary} />
+              <ArrowRight size={18} color={colors.primary} />
             </View>
           </Pressable>
 
@@ -320,7 +341,7 @@ export default function SplashWelcomeScreen() {
                 Have an account? <Text style={styles.link}>Log in</Text>
               </Text>
             </Pressable>
-            <Text style={{ color: Colors.border, fontSize: 13 }}>|</Text>
+            <Text style={{ color: colors.border, fontSize: 13 }}>|</Text>
             <Pressable
               hitSlop={8}
               disabled={demoLoading}
@@ -339,7 +360,7 @@ export default function SplashWelcomeScreen() {
               }}
             >
               {demoLoading ? (
-                <ActivityIndicator size="small" color={Colors.primary} />
+                <ActivityIndicator size="small" color={colors.primary} />
               ) : (
                 <Text style={styles.link}>Try Guest Demo</Text>
               )}
@@ -351,9 +372,9 @@ export default function SplashWelcomeScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#081224' },
-  backdropBase: { backgroundColor: '#081224' },
+const createStyles = (Colors: ThemeColors, isDark: boolean) => StyleSheet.create({
+  root: { flex: 1, backgroundColor: isDark ? '#081224' : '#EFF7FB' },
+  backdropBase: { backgroundColor: isDark ? '#081224' : '#EFF7FB' },
   demoErrorText: {
     color: Colors.danger,
     backgroundColor: Colors.dangerSoft,
@@ -378,15 +399,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(14,165,164,0.18)',
+    backgroundColor: isDark ? 'rgba(14,165,164,0.18)' : 'rgba(255,255,255,0.86)',
     borderWidth: 1,
-    borderColor: 'rgba(94,234,212,0.28)',
+    borderColor: isDark ? 'rgba(94,234,212,0.28)' : 'rgba(13,148,136,0.2)',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: Radius.full,
   },
   brandText: {
-    color: '#F0FDFA',
+    color: isDark ? '#F0FDFA' : '#0F2942',
     fontWeight: '800',
     fontSize: 13,
     letterSpacing: 0.6,
@@ -396,15 +417,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.07)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.8)',
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: Radius.full,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,41,66,0.08)',
   },
   liveDot: { width: 6, height: 6, borderRadius: 3 },
-  liveText: { color: '#E2E8F0', fontSize: 11, fontWeight: '700' },
+  liveText: { color: isDark ? '#E2E8F0' : '#3E5B73', fontSize: 11, fontWeight: '700' },
 
   stage: {
     flex: 1,
@@ -437,9 +458,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(15, 29, 53, 0.72)',
+    backgroundColor: isDark ? 'rgba(15, 29, 53, 0.72)' : 'rgba(255, 255, 255, 0.84)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.2)',
+    borderColor: isDark ? 'rgba(148, 163, 184, 0.2)' : 'rgba(13, 148, 136, 0.16)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: Radius.full,
@@ -452,15 +473,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   compactCapText: {
-    color: '#E2E8F0',
+    color: isDark ? '#E2E8F0' : '#0F2942',
     fontSize: 11,
     fontWeight: '700',
   },
   speechBubble: {
-    backgroundColor: 'rgba(255,255,255,0.96)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.96)' : '#FFFFFF',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: Radius.full,
+    borderWidth: isDark ? 0 : 1,
+    borderColor: isDark ? 'transparent' : 'rgba(13,148,136,0.16)',
     marginBottom: 6,
     position: 'relative',
     maxWidth: '94%',
@@ -472,7 +495,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   speechText: {
-    color: Colors.heroDark,
+    color: isDark ? '#0F2942' : Colors.heroDark,
     fontSize: 13,
     fontWeight: '800',
     textAlign: 'center',
@@ -485,7 +508,7 @@ const styles = StyleSheet.create({
     marginLeft: -5,
     width: 10,
     height: 10,
-    backgroundColor: 'rgba(255,255,255,0.96)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.96)' : '#FFFFFF',
     transform: [{ rotate: '45deg' }],
   },
   mascotWrap: {
@@ -503,18 +526,19 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.26)',
+    backgroundColor: isDark ? 'rgba(255,255,255,0.26)' : 'rgba(15,41,66,0.16)',
   },
 
   capabilityCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: 'rgba(15, 29, 53, 0.72)',
+    backgroundColor: isDark ? 'rgba(15, 29, 53, 0.72)' : 'rgba(255, 255, 255, 0.82)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.18)',
+    borderColor: isDark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(13, 148, 136, 0.16)',
     borderRadius: 18,
     paddingHorizontal: 14,
     paddingVertical: 4,
+    ...Shadow.card,
   },
   capabilityCardCompact: {
     borderRadius: 14,
@@ -533,7 +557,7 @@ const styles = StyleSheet.create({
   },
   capabilityRowBorder: {
     borderTopWidth: 1,
-    borderTopColor: 'rgba(148, 163, 184, 0.12)',
+    borderTopColor: isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 41, 66, 0.06)',
   },
   capabilityIcon: {
     width: 30,
@@ -547,26 +571,28 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   capabilityTitle: {
-    color: '#F1F5F9',
+    color: isDark ? '#F1F5F9' : '#0F2942',
     fontSize: 13,
     fontWeight: '700',
   },
   capabilityDetail: {
-    color: '#94A3B8',
+    color: isDark ? '#94A3B8' : '#5C7A8E',
     fontSize: 11.5,
     fontWeight: '500',
     marginTop: 1,
   },
 
   sheet: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: Colors.surface,
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,
-    shadowColor: '#000',
+    borderTopWidth: 1,
+    borderTopColor: isDark ? Colors.border : 'rgba(203,231,228,0.7)',
+    shadowColor: isDark ? '#020617' : '#0D9488',
     shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.14,
+    shadowOpacity: isDark ? 0.28 : 0.08,
     shadowRadius: 20,
-    elevation: 16,
+    elevation: 14,
   },
   sheetInner: {
     paddingHorizontal: Spacing.lg,
@@ -633,7 +659,7 @@ const styles = StyleSheet.create({
     ...Shadow.floating,
   },
   primaryBtnText: {
-    color: '#FFFFFF',
+    color: Colors.onPrimary,
     fontSize: 16,
     fontWeight: '800',
     letterSpacing: 0.2,
@@ -642,7 +668,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: Colors.onPrimary,
     alignItems: 'center',
     justifyContent: 'center',
   },

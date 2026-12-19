@@ -15,10 +15,22 @@ import Animated, {
 import { CheckCircle2, FileText, Image as ImageIcon, ShieldCheck } from 'lucide-react-native';
 import { Radius } from '../theme/tokens';
 
+export interface PreviewLedgerRow {
+  date: string;
+  label: string;
+  amount: string;
+  tag: string;
+  isIncome?: boolean;
+}
+
 interface Props {
   fileName: string;
   fileSize?: number;
   imageUri?: string;
+  pdfUri?: string;
+  bankLabel?: string;
+  periodLabel?: string;
+  previewRows?: PreviewLedgerRow[];
   scanning: boolean;
   done?: boolean;
   stage?: number; // 0=ready, 1..4=active stage
@@ -26,21 +38,25 @@ interface Props {
   compact?: boolean;
 }
 
-const SCAN_HEIGHT_FULL = 204;
-const SCAN_HEIGHT_COMPACT = 132;
+const SCAN_HEIGHT_FULL = 248;
+const SCAN_HEIGHT_COMPACT = 148;
 
-const DOC_ROWS = [
-  { date: '01 DEC', label: 'Salary Credit', amount: '+65,000', tag: 'INCOME', tone: '#34D399', stageMin: 2 },
-  { date: '02 DEC', label: 'Apartment Rent', amount: '-15,000', tag: 'HOUSING', tone: '#5EEAD4', stageMin: 2 },
-  { date: '04 DEC', label: 'FreshMart UPI', amount: '-4,250', tag: 'GROCERIES', tone: '#A5B4FC', stageMin: 3 },
-  { date: '05 DEC', label: 'Netflix Plan', amount: '-649', tag: 'RECURRING', tone: '#FF9A80', stageMin: 3 },
-  { date: '15 DEC', label: 'Education EMI', amount: '-5,000', tag: 'DEBT & EMI', tone: '#FBBF24', stageMin: 4 },
+const SAMPLE_PREVIEW_ROWS: PreviewLedgerRow[] = [
+  { date: '01 DEC', label: 'Salary Credit', amount: '+65,000', tag: 'INCOME', isIncome: true },
+  { date: '02 DEC', label: 'Apartment Rent', amount: '-15,000', tag: 'HOUSING' },
+  { date: '04 DEC', label: 'FreshMart UPI', amount: '-4,250', tag: 'GROCERIES' },
+  { date: '05 DEC', label: 'Netflix Plan', amount: '-649', tag: 'RECURRING' },
+  { date: '15 DEC', label: 'Loan EMI', amount: '-5,000', tag: 'DEBT & EMI' },
 ];
 
 export function DocumentScanPreview({
   fileName,
   fileSize,
   imageUri,
+  pdfUri,
+  bankLabel,
+  periodLabel,
+  previewRows,
   scanning,
   done = false,
   stage = 0,
@@ -51,23 +67,23 @@ export function DocumentScanPreview({
   const beamGradId = `scanBeam_${uid}`;
   const frameH = compact ? SCAN_HEIGHT_COMPACT : SCAN_HEIGHT_FULL;
   const beamY = useSharedValue(0);
-  const bracketOpacity = useSharedValue(0.65);
+  const bracketOpacity = useSharedValue(0.72);
 
   useEffect(() => {
     if (scanning) {
       beamY.value = 0;
       beamY.value = withRepeat(
         withSequence(
-          withTiming(frameH - 52, { duration: 1550, easing: Easing.inOut(Easing.cubic) }),
-          withTiming(0, { duration: 1550, easing: Easing.inOut(Easing.cubic) })
+          withTiming(frameH - 54, { duration: 1450, easing: Easing.inOut(Easing.cubic) }),
+          withTiming(0, { duration: 1450, easing: Easing.inOut(Easing.cubic) })
         ),
         -1,
         false
       );
       bracketOpacity.value = withRepeat(
         withSequence(
-          withTiming(1, { duration: 750 }),
-          withTiming(0.45, { duration: 750 })
+          withTiming(1, { duration: 700 }),
+          withTiming(0.5, { duration: 700 })
         ),
         -1,
         true
@@ -75,8 +91,8 @@ export function DocumentScanPreview({
     } else {
       cancelAnimation(beamY);
       cancelAnimation(bracketOpacity);
-      beamY.value = withTiming(0, { duration: 250 });
-      bracketOpacity.value = withTiming(done ? 1 : 0.6, { duration: 250 });
+      beamY.value = withTiming(0, { duration: 240 });
+      bracketOpacity.value = withTiming(done ? 1 : 0.72, { duration: 240 });
     }
     return () => {
       cancelAnimation(beamY);
@@ -93,8 +109,10 @@ export function DocumentScanPreview({
   }));
 
   const accentColor = done ? '#34D399' : '#2DD4BF';
-  const progressPct = done ? 100 : scanning ? Math.min(20 + Math.max(stage, 1) * 19, 94) : 0;
+  const progressPct = done ? 100 : scanning ? Math.min(18 + Math.max(stage, 1) * 20, 94) : 0;
   const isImage = Boolean(imageUri);
+  const showWebPdfIframe = Platform.OS === 'web' && Boolean(pdfUri) && !isImage && !compact;
+  const rows = previewRows && previewRows.length > 0 ? previewRows : SAMPLE_PREVIEW_ROWS;
   const sizeLabel = fileSize ? `${(fileSize / 1024).toFixed(1)} KB` : isImage ? 'Image' : 'PDF';
 
   return (
@@ -102,7 +120,12 @@ export function DocumentScanPreview({
       {/* Top Status Bar */}
       <View style={styles.topRow}>
         <View style={styles.fileRow}>
-          <View style={[styles.typeBadge, { backgroundColor: done ? 'rgba(52,211,153,0.18)' : 'rgba(45,212,191,0.16)' }]}>
+          <View
+            style={[
+              styles.typeBadge,
+              { backgroundColor: done ? 'rgba(52,211,153,0.18)' : 'rgba(45,212,191,0.16)' },
+            ]}
+          >
             {isImage ? (
               <ImageIcon size={13} color={accentColor} />
             ) : (
@@ -113,8 +136,13 @@ export function DocumentScanPreview({
             <Text style={styles.fileName} numberOfLines={1}>
               {fileName}
             </Text>
-            <Text style={styles.fileSub}>
-              {sizeLabel} · {done ? 'Scan verified' : scanning ? statusLabel || 'AI analyzing document...' : 'Ready to scan'}
+            <Text style={styles.fileSub} numberOfLines={1}>
+              {sizeLabel} ·{' '}
+              {done
+                ? 'Extracted & ready to review'
+                : scanning
+                ? statusLabel || 'Scanning document...'
+                : 'Live document preview'}
             </Text>
           </View>
         </View>
@@ -140,60 +168,124 @@ export function DocumentScanPreview({
           ) : (
             <View style={[styles.pulseDot, { backgroundColor: scanning ? '#2DD4BF' : '#94A3B8' }]} />
           )}
-          <Text style={[styles.stateText, { color: done ? '#6EE7B7' : scanning ? '#5EEAD4' : '#CBD5E1' }]}>
-            {done ? 'VERIFIED' : scanning ? 'SCANNING' : 'PREVIEW'}
+          <Text
+            style={[
+              styles.stateText,
+              { color: done ? '#6EE7B7' : scanning ? '#5EEAD4' : '#CBD5E1' },
+            ]}
+          >
+            {done ? 'DONE' : scanning ? 'SCANNING' : 'READY'}
           </Text>
         </View>
       </View>
 
-      {/* Live Document / Image Viewport with Viewfinder Corners & Laser Beam */}
+      {/* Document Viewport */}
       <View style={[styles.viewport, { height: frameH }]}>
-        {/* Faint grid lines for precision AI feel */}
-        <View style={[StyleSheet.absoluteFill, styles.gridOverlay]} pointerEvents="none" />
-
         {isImage && imageUri ? (
           <View style={StyleSheet.absoluteFill}>
             <Image source={{ uri: imageUri }} style={styles.previewImg} contentFit="cover" />
-            <View style={[StyleSheet.absoluteFill, styles.imgScrim]} />
+            <View
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: scanning ? 'rgba(7,17,32,0.22)' : 'rgba(7,17,32,0.10)' },
+              ]}
+            />
+          </View>
+        ) : showWebPdfIframe ? (
+          <View style={StyleSheet.absoluteFill}>
+            {React.createElement('iframe', {
+              src: `${pdfUri}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`,
+              title: fileName,
+              style: {
+                width: '100%',
+                height: '100%',
+                border: 'none',
+                backgroundColor: '#FFFFFF',
+                pointerEvents: scanning ? 'none' : 'auto',
+              },
+            })}
+            {scanning ? (
+              <View
+                pointerEvents="none"
+                style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(6, 20, 36, 0.14)' }]}
+              />
+            ) : null}
           </View>
         ) : (
-          /* Realistic Bank Statement Page Sheet Preview */
-          <View style={[styles.pageSheet, compact && styles.pageSheetCompact]}>
-            <View style={styles.sheetHeader}>
-              <View style={styles.bankLogoMock} />
-              <View style={{ flex: 1, gap: 4 }}>
-                <View style={styles.skeletonBarWide} />
-                <View style={styles.skeletonBarShort} />
+          /* Realistic Printed White-Paper Bank Statement Preview (Native PDFs & Sample) */
+          <View style={[styles.paperSheet, compact && styles.paperSheetCompact]}>
+            <View style={styles.paperTopBar}>
+              <View style={styles.paperBrandMark}>
+                <FileText size={compact ? 11 : 13} color="#0F766E" />
               </View>
-              <ShieldCheck size={14} color={done ? '#34D399' : '#5EEAD4'} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.paperBank} numberOfLines={1}>
+                  {bankLabel || fileName.replace(/\.pdf$/i, '')}
+                </Text>
+                <Text style={styles.paperMeta} numberOfLines={1}>
+                  {periodLabel || (done ? 'Statement decoded' : 'Account Statement · PDF')}
+                </Text>
+              </View>
+              <View style={styles.paperVerified}>
+                <ShieldCheck size={12} color="#059669" />
+              </View>
             </View>
 
-            <View style={styles.sheetDivider} />
+            <View style={styles.paperRule} />
 
-            <View style={{ gap: compact ? 5 : 8 }}>
-              {(compact ? DOC_ROWS.slice(0, 3) : DOC_ROWS).map((row) => {
-                const highlighted = done || (scanning && stage >= row.stageMin);
+            {/* Column headers */}
+            {!compact ? (
+              <View style={styles.ledgerHead}>
+                <Text style={[styles.ledgerHeadText, { width: 42 }]}>DATE</Text>
+                <Text style={[styles.ledgerHeadText, { flex: 1 }]}>DESCRIPTION</Text>
+                <Text style={[styles.ledgerHeadText, { width: 68, textAlign: 'right' }]}>AMOUNT</Text>
+              </View>
+            ) : null}
+
+            {/* Real or Sample Ledger Rows */}
+            <View style={{ gap: compact ? 4 : 5.5 }}>
+              {(compact ? rows.slice(0, 3) : rows.slice(0, 5)).map((row, idx) => {
+                const highlightAt = idx < 2 ? 2 : idx < 4 ? 3 : 4;
+                const lit = done || (scanning && stage >= highlightAt);
                 return (
                   <View
-                    key={row.label}
+                    key={`${row.label}_${idx}`}
                     style={[
-                      styles.docRow,
-                      highlighted && {
-                        backgroundColor: `${row.tone}1A`,
-                        borderColor: `${row.tone}55`,
+                      styles.ledgerRow,
+                      lit && {
+                        backgroundColor: row.isIncome ? 'rgba(16,185,129,0.12)' : 'rgba(13,148,136,0.10)',
+                        borderColor: row.isIncome ? 'rgba(16,185,129,0.45)' : 'rgba(13,148,136,0.38)',
                       },
                     ]}
                   >
-                    <Text style={styles.docDate}>{row.date}</Text>
-                    <Text style={[styles.docLabel, highlighted && { color: '#F8FAFC' }]} numberOfLines={1}>
+                    <Text style={styles.ledgerDate}>{row.date}</Text>
+                    <Text
+                      style={[
+                        styles.ledgerDesc,
+                        !lit && !done && !previewRows && styles.ledgerBlurred,
+                      ]}
+                      numberOfLines={1}
+                    >
                       {row.label}
                     </Text>
-                    {highlighted ? (
-                      <View style={[styles.docTag, { backgroundColor: `${row.tone}26` }]}>
-                        <Text style={[styles.docTagText, { color: row.tone }]}>{row.tag}</Text>
+                    {lit && scanning ? (
+                      <View
+                        style={[
+                          styles.scanTag,
+                          { backgroundColor: row.isIncome ? '#059669' : '#0D9488' },
+                        ]}
+                      >
+                        <Text style={styles.scanTagText}>{row.tag}</Text>
                       </View>
                     ) : (
-                      <Text style={styles.docAmt}>{row.amount}</Text>
+                      <Text
+                        style={[
+                          styles.ledgerAmt,
+                          { color: row.isIncome ? '#059669' : '#1E293B' },
+                        ]}
+                      >
+                        {row.amount}
+                      </Text>
                     )}
                   </View>
                 );
@@ -212,7 +304,7 @@ export function DocumentScanPreview({
                     StyleSheet.absoluteFill,
                     {
                       backgroundImage:
-                        'linear-gradient(180deg, rgba(45,212,191,0) 0%, rgba(45,212,191,0.18) 58%, rgba(45,212,191,0.42) 100%)',
+                        'linear-gradient(180deg, rgba(45,212,191,0) 0%, rgba(45,212,191,0.22) 58%, rgba(45,212,191,0.48) 100%)',
                     } as any,
                   ]}
                 />
@@ -221,8 +313,8 @@ export function DocumentScanPreview({
                   <Defs>
                     <LinearGradient id={beamGradId} x1="0" y1="0" x2="0" y2="1">
                       <Stop offset="0%" stopColor="#2DD4BF" stopOpacity="0" />
-                      <Stop offset="62%" stopColor="#2DD4BF" stopOpacity="0.18" />
-                      <Stop offset="100%" stopColor="#2DD4BF" stopOpacity="0.46" />
+                      <Stop offset="58%" stopColor="#2DD4BF" stopOpacity="0.24" />
+                      <Stop offset="100%" stopColor="#2DD4BF" stopOpacity="0.52" />
                     </LinearGradient>
                   </Defs>
                   <Rect width="100%" height="100%" fill={`url(#${beamGradId})`} />
@@ -234,13 +326,25 @@ export function DocumentScanPreview({
         ) : null}
 
         {/* Corner Viewfinder Brackets */}
-        <Animated.View style={[styles.corner, styles.cornerTL, { borderColor: accentColor }, bracketStyle]} pointerEvents="none" />
-        <Animated.View style={[styles.corner, styles.cornerTR, { borderColor: accentColor }, bracketStyle]} pointerEvents="none" />
-        <Animated.View style={[styles.corner, styles.cornerBL, { borderColor: accentColor }, bracketStyle]} pointerEvents="none" />
-        <Animated.View style={[styles.corner, styles.cornerBR, { borderColor: accentColor }, bracketStyle]} pointerEvents="none" />
+        <Animated.View
+          style={[styles.corner, styles.cornerTL, { borderColor: accentColor }, bracketStyle]}
+          pointerEvents="none"
+        />
+        <Animated.View
+          style={[styles.corner, styles.cornerTR, { borderColor: accentColor }, bracketStyle]}
+          pointerEvents="none"
+        />
+        <Animated.View
+          style={[styles.corner, styles.cornerBL, { borderColor: accentColor }, bracketStyle]}
+          pointerEvents="none"
+        />
+        <Animated.View
+          style={[styles.corner, styles.cornerBR, { borderColor: accentColor }, bracketStyle]}
+          pointerEvents="none"
+        />
       </View>
 
-      {/* Progress Bar Footer */}
+      {/* Progress Footer */}
       {scanning || done ? (
         <View style={styles.progressRow}>
           <View style={styles.progressTrack}>
@@ -262,15 +366,15 @@ const styles = StyleSheet.create({
   shell: {
     backgroundColor: '#0A1628',
     borderRadius: 22,
-    padding: 14,
+    padding: 13,
     borderWidth: 1,
-    borderColor: 'rgba(94,234,212,0.2)',
-    gap: 12,
+    borderColor: 'rgba(94,234,212,0.22)',
+    gap: 10,
   },
   shellCompact: {
     borderRadius: 18,
-    padding: 11,
-    gap: 9,
+    padding: 10,
+    gap: 8,
   },
   topRow: {
     flexDirection: 'row',
@@ -303,72 +407,85 @@ const styles = StyleSheet.create({
   viewport: {
     borderRadius: 14,
     overflow: 'hidden',
-    backgroundColor: '#071120',
+    backgroundColor: '#132238',
     borderWidth: 1,
-    borderColor: 'rgba(148,163,184,0.14)',
+    borderColor: 'rgba(148,163,184,0.18)',
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 10,
     paddingVertical: 10,
     position: 'relative',
   },
-  gridOverlay: {
-    opacity: 0.08,
-    backgroundColor: '#0EA5A4',
-  },
   previewImg: { width: '100%', height: '100%' },
-  imgScrim: { backgroundColor: 'rgba(7,17,32,0.28)' },
 
-  pageSheet: {
-    backgroundColor: 'rgba(15,29,53,0.94)',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(148,163,184,0.2)',
+  paperSheet: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
     padding: 12,
-    gap: 8,
+    gap: 7,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    elevation: 8,
   },
-  pageSheetCompact: {
+  paperSheetCompact: {
     padding: 9,
-    gap: 6,
+    gap: 5,
   },
-  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  bankLogoMock: {
+  paperTopBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  paperBrandMark: {
     width: 24,
     height: 24,
-    borderRadius: 7,
-    backgroundColor: 'rgba(94,234,212,0.2)',
-    borderWidth: 1,
-    borderColor: 'rgba(94,234,212,0.4)',
+    borderRadius: 6,
+    backgroundColor: '#E6F6F5',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  skeletonBarWide: { height: 7, width: '58%', borderRadius: 4, backgroundColor: 'rgba(226,232,240,0.28)' },
-  skeletonBarShort: { height: 5, width: '36%', borderRadius: 3, backgroundColor: 'rgba(148,163,184,0.22)' },
-  sheetDivider: { height: 1, backgroundColor: 'rgba(148,163,184,0.14)' },
-
-  docRow: {
+  paperBank: { fontSize: 11.5, fontWeight: '800', color: '#0F172A' },
+  paperMeta: { fontSize: 9.5, fontWeight: '600', color: '#64748B', marginTop: 0.5 },
+  paperVerified: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#EBF9F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paperRule: { height: 1, backgroundColor: '#E2E8F0' },
+  ledgerHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 5, gap: 6 },
+  ledgerHeadText: { fontSize: 8.5, fontWeight: '800', color: '#94A3B8', letterSpacing: 0.5 },
+  ledgerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 7,
-    paddingVertical: 4.5,
-    borderRadius: 7,
+    gap: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    borderRadius: 6,
     borderWidth: 1,
-    borderColor: 'transparent',
+    borderColor: '#F1F5F9',
+    backgroundColor: '#F8FAFC',
   },
-  docDate: { fontSize: 9, fontWeight: '700', color: '#64748B', width: 38 },
-  docLabel: { flex: 1, fontSize: 10.5, fontWeight: '600', color: '#CBD5E1' },
-  docAmt: { fontSize: 10, fontWeight: '700', color: '#94A3B8', fontVariant: ['tabular-nums'] },
-  docTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: Radius.full },
-  docTagText: { fontSize: 8.5, fontWeight: '800', letterSpacing: 0.4 },
+  ledgerDate: { fontSize: 8.5, fontWeight: '700', color: '#64748B', width: 42 },
+  ledgerDesc: { flex: 1, fontSize: 10.5, fontWeight: '700', color: '#1E293B' },
+  ledgerBlurred: { color: '#64748B' },
+  ledgerAmt: {
+    width: 68,
+    textAlign: 'right',
+    fontSize: 10,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  scanTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 99 },
+  scanTagText: { fontSize: 8, fontWeight: '800', color: '#FFFFFF', letterSpacing: 0.4 },
 
   beamWrap: {
     position: 'absolute',
     left: 0,
     right: 0,
     top: 0,
-    height: 52,
+    height: 54,
   },
-  beamGlowWrap: {
-    flex: 1,
-  },
+  beamGlowWrap: { flex: 1 },
   beamLine: {
     height: 2.5,
     backgroundColor: '#5EEAD4',

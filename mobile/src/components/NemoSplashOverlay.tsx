@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Platform, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { NEMO_ASSETS } from './NemoMascot';
+import { useTheme } from '../theme/useTheme';
 
 const SPLASH_DURATION_MS = 1850;
 const EXIT_START_MS = 1480;
@@ -76,7 +77,7 @@ function injectWebKeyframes() {
   document.head.appendChild(style);
 }
 
-function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
+function WebSplashOverlay({ onDone, isDark }: { onDone?: () => void; isDark: boolean }) {
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
@@ -99,9 +100,10 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: '#081224',
-        backgroundImage:
-          'radial-gradient(circle at 50% 42%, rgba(14,165,164,0.38) 0%, rgba(14,58,74,0.22) 38%, rgba(8,18,36,0) 70%), radial-gradient(circle at 82% 16%, rgba(255,107,74,0.16) 0%, rgba(8,18,36,0) 42%)',
+        backgroundColor: isDark ? '#081224' : '#EFF7FB',
+        backgroundImage: isDark
+          ? 'radial-gradient(circle at 50% 42%, rgba(14,165,164,0.38) 0%, rgba(14,58,74,0.22) 38%, rgba(8,18,36,0) 70%), radial-gradient(circle at 82% 16%, rgba(255,107,74,0.16) 0%, rgba(8,18,36,0) 42%)'
+          : 'radial-gradient(circle at 50% 42%, rgba(94,234,212,0.42) 0%, rgba(204,251,241,0.42) 38%, rgba(239,247,251,0) 72%), radial-gradient(circle at 82% 16%, rgba(255,161,140,0.26) 0%, rgba(239,247,251,0) 42%), radial-gradient(circle at 18% 72%, rgba(165,180,252,0.22) 0%, rgba(239,247,251,0) 44%)',
         pointerEvents: exiting ? 'none' : 'auto',
         willChange: 'opacity, transform',
         animation: exiting
@@ -141,7 +143,7 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
             width: 184,
             height: 184,
             borderRadius: '50%',
-            border: '1px dashed rgba(94,234,212,0.28)',
+            border: isDark ? '1px dashed rgba(94,234,212,0.28)' : '1px dashed rgba(13,148,136,0.24)',
             willChange: 'transform, opacity',
             animation: 'nemoOrbitSpin 1650ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
           }}
@@ -245,7 +247,7 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
       >
         <div
           style={{
-            color: '#F0FDFA',
+            color: isDark ? '#F0FDFA' : '#0F2942',
             fontSize: 30,
             fontWeight: 800,
             fontFamily:
@@ -260,7 +262,7 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
         </div>
         <div
           style={{
-            color: '#94A3B8',
+            color: isDark ? '#94A3B8' : '#4E6A80',
             fontSize: 13.5,
             fontWeight: 600,
             fontFamily:
@@ -281,7 +283,7 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
             width: 132,
             height: 3.5,
             borderRadius: 99,
-            backgroundColor: 'rgba(255,255,255,0.12)',
+            backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,41,66,0.1)',
             marginTop: 22,
             overflow: 'hidden',
           }}
@@ -317,7 +319,7 @@ function WebSplashOverlay({ onDone }: { onDone?: () => void }) {
   );
 }
 
-function NativeSplashOverlay({ onDone }: { onDone?: () => void }) {
+function NativeSplashOverlay({ onDone, isDark }: { onDone?: () => void; isDark: boolean }) {
   const [exiting, setExiting] = useState(false);
 
   const rootOp = useRef(new Animated.Value(1)).current;
@@ -454,6 +456,7 @@ function NativeSplashOverlay({ onDone }: { onDone?: () => void }) {
       style={[
         StyleSheet.absoluteFill,
         styles.overlay,
+        { backgroundColor: isDark ? '#081224' : '#EFF7FB' },
         { opacity: rootOp, transform: [{ scale: rootScale }] },
       ]}
     >
@@ -461,14 +464,18 @@ function NativeSplashOverlay({ onDone }: { onDone?: () => void }) {
         <Animated.View
           style={[
             styles.softGlow,
-            { opacity: glowOp, transform: [{ scale: glowScale }] },
+            {
+              backgroundColor: isDark ? 'rgba(14,165,164,0.22)' : 'rgba(94,234,212,0.34)',
+              opacity: glowOp,
+              transform: [{ scale: glowScale }],
+            },
           ]}
         />
         <Animated.View
-          style={[styles.ring, { opacity: ring1Op, transform: [{ scale: ring1Scale }] }]}
+          style={[styles.ring, { borderColor: isDark ? '#5EEAD4' : '#0D9488', opacity: ring1Op, transform: [{ scale: ring1Scale }] }]}
         />
         <Animated.View
-          style={[styles.ring, styles.ringAlt, { opacity: ring2Op, transform: [{ scale: ring2Scale }] }]}
+          style={[styles.ring, styles.ringAlt, { borderColor: isDark ? '#FF8A70' : '#F06449', opacity: ring2Op, transform: [{ scale: ring2Scale }] }]}
         />
         <Animated.View
           style={{
@@ -485,13 +492,14 @@ function NativeSplashOverlay({ onDone }: { onDone?: () => void }) {
       </View>
 
       <Animated.View style={[styles.wordmarkWrap, { opacity: textOp, transform: [{ translateY: textY }] }]}>
-        <Text style={styles.brand}>nemo ai</Text>
-        <Text style={styles.tagline}>Your money, decoded.</Text>
-        <View style={styles.progressTrack}>
+        <Text style={[styles.brand, { color: isDark ? '#F0FDFA' : '#0F2942' }]}>nemo ai</Text>
+        <Text style={[styles.tagline, { color: isDark ? '#94A3B8' : '#4E6A80' }]}>Your money, decoded.</Text>
+        <View style={[styles.progressTrack, { backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,41,66,0.1)' }]}>
           <Animated.View
             style={[
               styles.progressFill,
               {
+                backgroundColor: isDark ? '#5EEAD4' : '#0D9488',
                 transform: [{ translateX: barTranslateX }, { scaleX: barScaleX }],
               },
             ]}
@@ -503,6 +511,7 @@ function NativeSplashOverlay({ onDone }: { onDone?: () => void }) {
 }
 
 export function NemoSplashOverlay({ onDone }: { onDone?: () => void }) {
+  const { isDark } = useTheme();
   const [visible, setVisible] = useState(true);
 
   if (!visible) return null;
@@ -513,9 +522,9 @@ export function NemoSplashOverlay({ onDone }: { onDone?: () => void }) {
   };
 
   return Platform.OS === 'web' ? (
-    <WebSplashOverlay onDone={handleDone} />
+    <WebSplashOverlay onDone={handleDone} isDark={isDark} />
   ) : (
-    <NativeSplashOverlay onDone={handleDone} />
+    <NativeSplashOverlay onDone={handleDone} isDark={isDark} />
   );
 }
 

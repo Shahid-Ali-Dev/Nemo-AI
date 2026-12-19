@@ -59,10 +59,10 @@ import {
 } from '../../src/utils/format';
 
 const QUICK_PROMPTS = [
+  'Auto-plan my 50/30/20 budgets',
+  'Audit my subscriptions',
   'How much can I safely spend?',
   'Where did most money go?',
-  'Audit my subscriptions',
-  'How to save more?',
 ];
 
 export default function DashboardScreen() {
@@ -380,8 +380,11 @@ export default function DashboardScreen() {
           style={[
             styles.heroCard,
             {
-              backgroundColor: isDark ? '#0B1A30' : '#0B2338',
-              borderColor: isDark ? 'rgba(94,234,212,0.22)' : 'rgba(255,255,255,0.08)',
+              backgroundColor: colors.heroBg,
+              borderColor: colors.heroBorder,
+              shadowColor: colors.heroShadowColor,
+              shadowOpacity: isDark ? 0.34 : 0.13,
+              elevation: isDark ? 9 : 4,
             },
           ]}
         >
@@ -389,24 +392,24 @@ export default function DashboardScreen() {
             <Svg width="100%" height="100%">
               <Defs>
                 <LinearGradient id="heroAuroraBg" x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#091529' : '#0B2239'} />
-                  <Stop offset="55%" stopColor={isDark ? '#0D2940' : '#0E4352'} />
-                  <Stop offset="100%" stopColor={isDark ? '#0B2234' : '#10545B'} />
+                  <Stop offset="0%" stopColor={colors.heroGradStart} />
+                  <Stop offset="55%" stopColor={colors.heroGradMid} />
+                  <Stop offset="100%" stopColor={colors.heroGradEnd} />
                 </LinearGradient>
                 <RadialGradient id="heroMintGlow" cx="88%" cy="6%" rx="58%" ry="58%">
-                  <Stop offset="0%" stopColor="#2DD4BF" stopOpacity={isDark ? '0.26' : '0.32'} />
-                  <Stop offset="100%" stopColor="#0E4352" stopOpacity="0" />
+                  <Stop offset="0%" stopColor={colors.heroGlowPrimary} stopOpacity={colors.heroGlowPrimaryOpacity} />
+                  <Stop offset="100%" stopColor={colors.heroGradMid} stopOpacity="0" />
                 </RadialGradient>
                 <RadialGradient id="heroIndigoGlow" cx="8%" cy="94%" rx="48%" ry="46%">
-                  <Stop offset="0%" stopColor="#6366F1" stopOpacity={isDark ? '0.22' : '0.18'} />
-                  <Stop offset="100%" stopColor="#0B2239" stopOpacity="0" />
+                  <Stop offset="0%" stopColor={colors.heroGlowSecondary} stopOpacity={colors.heroGlowSecondaryOpacity} />
+                  <Stop offset="100%" stopColor={colors.heroGradStart} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
               <Rect width="100%" height="100%" rx="26" fill="url(#heroAuroraBg)" />
               <Rect width="100%" height="100%" rx="26" fill="url(#heroMintGlow)" />
               <Rect width="100%" height="100%" rx="26" fill="url(#heroIndigoGlow)" />
-              <Circle cx="94%" cy="14%" r="64" stroke="rgba(153,246,228,0.12)" strokeWidth="1" fill="none" />
-              <Circle cx="94%" cy="14%" r="100" stroke="rgba(255,255,255,0.05)" strokeWidth="1" strokeDasharray="3 6" fill="none" />
+              <Circle cx="94%" cy="14%" r="64" stroke={colors.heroRingStroke} strokeWidth="1" fill="none" />
+              <Circle cx="94%" cy="14%" r="100" stroke={colors.heroRingDashStroke} strokeWidth="1" strokeDasharray="3 6" fill="none" />
             </Svg>
           </View>
 
@@ -420,8 +423,8 @@ export default function DashboardScreen() {
                 setBasisInfoOpen((v) => !v);
               }}
             >
-              <Text style={styles.heroLabel}>Available Balance</Text>
-              {s ? <BasisBadge basis={s.balance_basis} dark /> : null}
+              <Text style={[styles.heroLabel, { color: colors.onHeroMuted }]}>Available Balance</Text>
+              {s ? <BasisBadge basis={s.balance_basis} dark={isDark} /> : null}
             </Pressable>
 
             {totalIncome > 0 ? (
@@ -431,29 +434,39 @@ export default function DashboardScreen() {
                   {
                     backgroundColor:
                       savingsRate >= 20
-                        ? 'rgba(52,211,153,0.18)'
+                        ? isDark ? 'rgba(52,211,153,0.18)' : 'rgba(5,150,105,0.11)'
                         : savingsRate >= 0
-                        ? 'rgba(255,255,255,0.1)'
-                        : 'rgba(251,113,133,0.22)',
+                        ? isDark ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.78)'
+                        : isDark ? 'rgba(251,113,133,0.22)' : 'rgba(220,38,38,0.1)',
                     borderColor:
                       savingsRate >= 20
-                        ? 'rgba(52,211,153,0.35)'
+                        ? isDark ? 'rgba(52,211,153,0.35)' : 'rgba(5,150,105,0.22)'
                         : savingsRate >= 0
-                        ? 'rgba(255,255,255,0.12)'
-                        : 'rgba(251,113,133,0.35)',
+                        ? isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,41,66,0.1)'
+                        : isDark ? 'rgba(251,113,133,0.35)' : 'rgba(220,38,38,0.2)',
                   },
                 ]}
               >
                 <TrendingUp
                   size={11}
-                  color={savingsRate >= 20 ? '#6EE7B7' : savingsRate >= 0 ? '#E2E8F0' : '#FDA4AF'}
+                  color={
+                    savingsRate >= 20
+                      ? colors.heroAccentGreen
+                      : savingsRate >= 0
+                      ? colors.onHeroMuted
+                      : colors.heroAccentRose
+                  }
                 />
                 <Text
                   style={[
                     styles.ratePillText,
                     {
                       color:
-                        savingsRate >= 20 ? '#6EE7B7' : savingsRate >= 0 ? '#E2E8F0' : '#FDA4AF',
+                        savingsRate >= 20
+                          ? colors.heroAccentGreen
+                          : savingsRate >= 0
+                          ? colors.onHeroMuted
+                          : colors.heroAccentRose,
                     },
                   ]}
                 >
@@ -465,34 +478,47 @@ export default function DashboardScreen() {
 
           {basisInfoOpen ? (
             <Pressable
-              style={styles.basisTipBox}
+              style={[
+                styles.basisTipBox,
+                { backgroundColor: colors.heroTipBg, borderColor: colors.heroTipBorder },
+              ]}
               onPress={() => setBasisInfoOpen(false)}
             >
-              <Text style={styles.basisTipText}>{basisLabelText}</Text>
+              <Text style={[styles.basisTipText, { color: colors.heroTipText }]}>{basisLabelText}</Text>
             </Pressable>
           ) : null}
 
           {/* Primary Balance + Projected Month-End */}
-          <Text style={styles.heroBalance} numberOfLines={1} adjustsFontSizeToFit>
+          <Text style={[styles.heroBalance, { color: colors.onHero }]} numberOfLines={1} adjustsFontSizeToFit>
             {fmt(balance)}
           </Text>
 
           {/* Compact Safe-to-Spend & Month-End Projection Strip */}
           {isCurrentMonth && totalIncome > 0 ? (
             <View style={styles.heroMetaRow}>
-              <View style={styles.dailyPill}>
-                <ShieldCheck size={12} color="#5EEAD4" />
-                <Text style={styles.dailyPillText}>
-                  <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+              <View
+                style={[
+                  styles.dailyPill,
+                  { backgroundColor: colors.heroPillBg, borderColor: colors.heroPillBorder },
+                ]}
+              >
+                <ShieldCheck size={12} color={colors.heroAccentMint} />
+                <Text style={[styles.dailyPillText, { color: colors.heroAccentTeal }]}>
+                  <Text style={{ color: colors.onHero, fontWeight: '800' }}>
                     {fmt(Math.round(safeDailySpend))}/day
                   </Text>{' '}
                   safe · {daysLeft}d left
                 </Text>
               </View>
               {hasActualTxns ? (
-                <Text style={styles.projText} numberOfLines={1}>
+                <Text style={[styles.projText, { color: colors.onHeroSubtle }]} numberOfLines={1}>
                   Est. end{' '}
-                  <Text style={{ color: projectedEndBalance >= 0 ? '#6EE7B7' : '#FDA4AF', fontWeight: '800' }}>
+                  <Text
+                    style={{
+                      color: projectedEndBalance >= 0 ? colors.heroAccentGreen : colors.heroAccentRose,
+                      fontWeight: '800',
+                    }}
+                  >
                     {fmt(projectedEndBalance, { compact: Math.abs(projectedEndBalance) >= 100000, showSign: true })}
                   </Text>
                 </Text>
@@ -503,13 +529,13 @@ export default function DashboardScreen() {
           {/* 3-Segment Paycheck Allocation Bar with Today Pace Marker */}
           <View style={styles.cashflowWrap}>
             <View style={styles.cashflowHead}>
-              <Text style={styles.cashflowLabel}>
+              <Text style={[styles.cashflowLabel, { color: colors.onHeroSubtle }]}>
                 Paycheck split{isCurrentMonth ? ` · Day ${dayOfMonth}/${daysInCurrMonth}` : ''}
               </Text>
               <Text
                 style={[
                   styles.cashflowPct,
-                  { color: paceAhead ? '#FCD34D' : '#CCFBF1' },
+                  { color: paceAhead ? colors.heroAccentAmber : colors.heroAccentTeal },
                 ]}
               >
                 {spendRatio}% spent{paceAhead ? ' · fast pace' : ''}
@@ -517,12 +543,15 @@ export default function DashboardScreen() {
             </View>
 
             <View style={styles.cashflowTrackWrap}>
-              <View style={styles.cashflowTrack}>
+              <View style={[styles.cashflowTrack, { backgroundColor: colors.heroTrackBg }]}>
                 {fixedPct > 0 ? (
                   <View
                     style={[
                       styles.cashflowSeg,
-                      { width: `${Math.min(fixedPct, 100)}%`, backgroundColor: '#818CF8' },
+                      {
+                        width: `${Math.min(fixedPct, 100)}%`,
+                        backgroundColor: isDark ? '#818CF8' : '#6366F1',
+                      },
                     ]}
                   />
                 ) : null}
@@ -530,7 +559,10 @@ export default function DashboardScreen() {
                   <View
                     style={[
                       styles.cashflowSeg,
-                      { width: `${Math.min(variablePct, Math.max(0, 100 - fixedPct))}%`, backgroundColor: '#FF8A70' },
+                      {
+                        width: `${Math.min(variablePct, Math.max(0, 100 - fixedPct))}%`,
+                        backgroundColor: isDark ? '#FF8A70' : '#F06449',
+                      },
                     ]}
                   />
                 ) : null}
@@ -538,7 +570,10 @@ export default function DashboardScreen() {
                   <View
                     style={[
                       styles.cashflowSeg,
-                      { width: `${Math.min(remainingPct, 100)}%`, backgroundColor: 'rgba(45,212,191,0.75)' },
+                      {
+                        width: `${Math.min(remainingPct, 100)}%`,
+                        backgroundColor: isDark ? 'rgba(45,212,191,0.75)' : '#14B8A6',
+                      },
                     ]}
                   />
                 ) : null}
@@ -546,7 +581,14 @@ export default function DashboardScreen() {
 
               {isCurrentMonth && totalIncome > 0 ? (
                 <View
-                  style={[styles.paceMarker, { left: `${monthElapsedPct}%` }]}
+                  style={[
+                    styles.paceMarker,
+                    {
+                      left: `${monthElapsedPct}%`,
+                      backgroundColor: colors.heroPaceMarker,
+                      borderColor: isDark ? '#0B1A30' : '#FFFFFF',
+                    },
+                  ]}
                   pointerEvents="none"
                 />
               ) : null}
@@ -554,20 +596,20 @@ export default function DashboardScreen() {
 
             <View style={styles.segLegendRow}>
               <View style={styles.segLegendItem}>
-                <View style={[styles.segDot, { backgroundColor: '#818CF8' }]} />
-                <Text style={styles.segLegendText}>
+                <View style={[styles.segDot, { backgroundColor: isDark ? '#818CF8' : '#6366F1' }]} />
+                <Text style={[styles.segLegendText, { color: colors.onHeroMuted }]}>
                   Fixed {fmt(fixedSpend, { compact: true })}
                 </Text>
               </View>
               <View style={styles.segLegendItem}>
-                <View style={[styles.segDot, { backgroundColor: '#FF8A70' }]} />
-                <Text style={styles.segLegendText}>
+                <View style={[styles.segDot, { backgroundColor: isDark ? '#FF8A70' : '#F06449' }]} />
+                <Text style={[styles.segLegendText, { color: colors.onHeroMuted }]}>
                   Var. {fmt(variableSpend, { compact: true })}
                 </Text>
               </View>
               <View style={styles.segLegendItem}>
-                <View style={[styles.segDot, { backgroundColor: '#2DD4BF' }]} />
-                <Text style={styles.segLegendText}>
+                <View style={[styles.segDot, { backgroundColor: isDark ? '#2DD4BF' : '#14B8A6' }]} />
+                <Text style={[styles.segLegendText, { color: colors.onHeroMuted }]}>
                   Left {fmt(Math.max(balance, 0), { compact: true })}
                 </Text>
               </View>
@@ -577,53 +619,94 @@ export default function DashboardScreen() {
           {/* Upgraded Split Income / Expenses Tiles */}
           <View style={styles.heroSplit}>
             <Pressable
-              style={({ pressed }) => [styles.heroTile, styles.heroTileIncome, pressed && { opacity: 0.86 }]}
+              style={({ pressed }) => [
+                styles.heroTile,
+                {
+                  backgroundColor: colors.heroTileBg,
+                  borderColor: colors.heroTileBorder,
+                  borderLeftColor: isDark ? '#34D399' : '#10B981',
+                },
+                pressed && { opacity: 0.86 },
+              ]}
               onPress={() => openMoneyAction({ filter: 'income' })}
             >
               <View style={styles.tileTopRow}>
-                <View style={[styles.tileIcon, { backgroundColor: 'rgba(52,211,153,0.18)' }]}>
-                  <ArrowDownLeft size={13} color="#6EE7B7" />
+                <View
+                  style={[
+                    styles.tileIcon,
+                    { backgroundColor: isDark ? 'rgba(52,211,153,0.18)' : 'rgba(16,185,129,0.13)' },
+                  ]}
+                >
+                  <ArrowDownLeft size={13} color={colors.heroAccentGreen} />
                 </View>
-                <Text style={styles.heroMetricLabel}>Income</Text>
+                <Text style={[styles.heroMetricLabel, { color: colors.onHeroMuted }]}>Income</Text>
                 <View
                   style={[
                     styles.miniStatusDot,
-                    { backgroundColor: s?.income_basis === 'actual' ? '#34D399' : '#FBBF24' },
+                    {
+                      backgroundColor:
+                        s?.income_basis === 'actual'
+                          ? isDark ? '#34D399' : '#10B981'
+                          : isDark ? '#FBBF24' : '#D97706',
+                    },
                   ]}
                 />
               </View>
-              <Text style={styles.heroMetricVal} numberOfLines={1} adjustsFontSizeToFit>
+              <Text style={[styles.heroMetricVal, { color: colors.onHero }]} numberOfLines={1} adjustsFontSizeToFit>
                 {fmt(totalIncome)}
               </Text>
-              <Text style={styles.heroMetricSub} numberOfLines={1}>
+              <Text style={[styles.heroMetricSub, { color: colors.onHeroSubtle }]} numberOfLines={1}>
                 {s?.income_basis === 'actual' ? 'Recorded inflow' : 'Est. monthly'}
               </Text>
             </Pressable>
 
             <Pressable
-              style={({ pressed }) => [styles.heroTile, styles.heroTileExpense, pressed && { opacity: 0.86 }]}
+              style={({ pressed }) => [
+                styles.heroTile,
+                {
+                  backgroundColor: colors.heroTileBg,
+                  borderColor: colors.heroTileBorder,
+                  borderLeftColor: isDark ? '#FF8A70' : '#F06449',
+                },
+                pressed && { opacity: 0.86 },
+              ]}
               onPress={() => openMoneyAction({ filter: 'expense' })}
             >
               <View style={styles.tileTopRow}>
-                <View style={[styles.tileIcon, { backgroundColor: 'rgba(255,138,112,0.2)' }]}>
-                  <ArrowUpRight size={13} color="#FFA18C" />
+                <View
+                  style={[
+                    styles.tileIcon,
+                    { backgroundColor: isDark ? 'rgba(255,138,112,0.2)' : 'rgba(240,100,73,0.13)' },
+                  ]}
+                >
+                  <ArrowUpRight size={13} color={colors.heroAccentCoral} />
                 </View>
-                <Text style={styles.heroMetricLabel}>Expenses</Text>
+                <Text style={[styles.heroMetricLabel, { color: colors.onHeroMuted }]}>Expenses</Text>
                 <View
                   style={[
                     styles.miniStatusDot,
-                    { backgroundColor: s?.expense_basis === 'actual' ? '#FF8A70' : '#FBBF24' },
+                    {
+                      backgroundColor:
+                        s?.expense_basis === 'actual'
+                          ? isDark ? '#FF8A70' : '#F06449'
+                          : isDark ? '#FBBF24' : '#D97706',
+                    },
                   ]}
                 />
               </View>
-              <Text style={styles.heroMetricVal} numberOfLines={1} adjustsFontSizeToFit>
+              <Text style={[styles.heroMetricVal, { color: colors.onHero }]} numberOfLines={1} adjustsFontSizeToFit>
                 {fmt(totalExpenses)}
               </Text>
               <Text
                 style={[
                   styles.heroMetricSub,
-                  expenseDeltaPct !== null && {
-                    color: expenseDeltaPct <= 0 ? '#6EE7B7' : '#FDA4AF',
+                  {
+                    color:
+                      expenseDeltaPct !== null
+                        ? expenseDeltaPct <= 0
+                          ? colors.heroAccentGreen
+                          : colors.heroAccentRose
+                        : colors.onHeroSubtle,
                   },
                 ]}
                 numberOfLines={1}
@@ -1212,13 +1295,10 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     borderRadius: 26,
     padding: 20,
     overflow: 'hidden',
-    backgroundColor: '#0B2338',
     borderWidth: 1,
-    shadowColor: '#071627',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.22,
+    shadowOffset: { width: 0, height: 10 },
     shadowRadius: 22,
-    elevation: 9,
+    elevation: 4,
   },
   heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   heroLabelBtn: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
@@ -1290,15 +1370,11 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   cashflowSeg: { height: '100%' },
   paceMarker: {
     position: 'absolute',
-    width: 2.5,
-    height: 14,
-    marginLeft: -1.25,
+    width: 3.5,
+    height: 15,
+    marginLeft: -1.75,
     borderRadius: 2,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.45,
-    shadowRadius: 2,
+    borderWidth: 1,
   },
   segLegendRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
   segLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },

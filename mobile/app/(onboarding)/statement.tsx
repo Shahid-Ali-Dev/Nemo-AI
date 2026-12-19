@@ -1,5 +1,5 @@
 // mobile/app/(onboarding)/statement.tsx
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -135,6 +135,16 @@ export default function BankStatementScreen() {
   const [verifySavings, setVerifySavings] = useState('');
   const [verifiedChecked, setVerifiedChecked] = useState(false);
   const [profileApplied, setProfileApplied] = useState(false);
+  const scrollRef = useRef<any>(null);
+  const resultsYRef = useRef(0);
+
+  const scrollToResults = () => {
+    setTimeout(() => {
+      if (resultsYRef.current > 0) {
+        scrollRef.current?.scrollTo({ y: Math.max(resultsYRef.current - 12, 0), animated: true });
+      }
+    }, 280);
+  };
 
   const applyExtractedList = async (data: StatementResult) => {
     setResult(data);
@@ -188,6 +198,7 @@ export default function BankStatementScreen() {
       String(draft.current_savings > 0 ? draft.current_savings : est.detected_savings_transfer || '')
     );
     setVerifiedChecked(false);
+    scrollToResults();
   };
 
   const openVerifyModal = () => {
@@ -469,7 +480,7 @@ export default function BankStatementScreen() {
         <View style={{ width: 40 }} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={scrollRef} contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         <View style={[styles.heroCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <NemoMascot
             mood={loading ? 'thinking' : error ? 'concerned' : result ? 'happy' : 'idle'}
@@ -534,6 +545,20 @@ export default function BankStatementScreen() {
             <DocumentScanPreview
               fileName={selectedFile.name}
               fileSize={selectedFile.size}
+              pdfUri={Platform.OS === 'web' && selectedFile.uri ? selectedFile.uri : undefined}
+              bankLabel={result?.bank_name}
+              periodLabel={result?.statement_period}
+              previewRows={
+                result && txns.length > 0
+                  ? txns.slice(0, 5).map((t) => ({
+                      date: t.txn_date.slice(5, 10),
+                      label: t.description || t.category,
+                      amount: `${t.type === 'income' ? '+' : '-'}${formatCurrency(t.amount, result.currency || user?.currency || 'INR')}`,
+                      tag: t.type === 'income' ? 'INCOME' : t.category.toUpperCase().slice(0, 10),
+                      isIncome: t.type === 'income',
+                    }))
+                  : undefined
+              }
               scanning={loading}
               done={Boolean(result)}
               stage={parseStage}
@@ -678,6 +703,11 @@ export default function BankStatementScreen() {
 
         {/* AI Auto-Fill Verification CTA Card */}
         {result && txns.length > 0 ? (
+          <View
+            onLayout={(e) => {
+              resultsYRef.current = e.nativeEvent.layout.y;
+            }}
+          >
           <Pressable
             style={[
               styles.autoFillCard,
@@ -706,6 +736,7 @@ export default function BankStatementScreen() {
               </Text>
             </View>
           </Pressable>
+          </View>
         ) : null}
 
         {/* Extracted Summary + Editable Review List */}

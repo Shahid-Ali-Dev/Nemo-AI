@@ -11,7 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
@@ -21,6 +21,7 @@ import {
   Edit3,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Target,
   Trash2,
   Wand2,
@@ -35,7 +36,7 @@ import { BudgetItem, SavingsGoalItem, useFinanceStore } from '../../src/store/fi
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing, ThemeColors } from '../../src/theme/tokens';
-import { formatCurrency, formatMonthLabel, getCurrencySymbol } from '../../src/utils/format';
+import { formatCurrency, formatMonthLabel, getCurrencySymbol, getCurrentMonthKey } from '../../src/utils/format';
 
 const BUDGET_CATS = [
   'overall',
@@ -52,6 +53,7 @@ const BUDGET_CATS = [
 
 export default function BudgetsScreen() {
   const { colors, isDark } = useTheme();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const userCurrency = useAuthStore((s) => s.user?.currency);
@@ -243,7 +245,40 @@ export default function BudgetsScreen() {
   const nowDt = new Date();
   const daysInMo = new Date(nowDt.getFullYear(), nowDt.getMonth() + 1, 0).getDate();
   const daysElapsed = Math.max(nowDt.getDate(), 1);
+  const daysLeft = Math.max(daysInMo - daysElapsed + 1, 1);
+  const isCurrentMonth = selectedMonth === getCurrentMonthKey();
+  const monthElapsedPct = Math.min(Math.max(Math.round((daysElapsed / Math.max(daysInMo, 1)) * 100), 4), 98);
   const projectSpend = (spent: number) => Math.round((spent / daysElapsed) * daysInMo);
+  const overallProjected = overall ? (isCurrentMonth ? projectSpend(overall.spent) : overall.spent) : 0;
+  const overallDailySafe = overall && isCurrentMonth ? Math.max(0, Math.round(overall.remaining / daysLeft)) : 0;
+  const overallStatusMeta = overall
+    ? overall.status === 'exceeded'
+      ? {
+          label: 'Over Limit',
+          fg: isDark ? '#FDA4AF' : colors.danger,
+          bg: isDark ? 'rgba(248,113,113,0.2)' : 'rgba(220,38,38,0.1)',
+          border: isDark ? 'rgba(248,113,113,0.34)' : 'rgba(220,38,38,0.2)',
+          bar: isDark ? '#F87171' : '#EF4444',
+        }
+      : overall.status === 'warning'
+      ? {
+          label: 'Pacing Fast',
+          fg: isDark ? '#FCD34D' : colors.heroAccentAmber,
+          bg: isDark ? 'rgba(251,191,36,0.2)' : 'rgba(217,119,6,0.11)',
+          border: isDark ? 'rgba(251,191,36,0.34)' : 'rgba(217,119,6,0.22)',
+          bar: isDark ? '#FBBF24' : '#F59E0B',
+        }
+      : {
+          label: 'On Track',
+          fg: isDark ? '#6EE7B7' : colors.heroAccentGreen,
+          bg: isDark ? 'rgba(52,211,153,0.18)' : 'rgba(5,150,105,0.11)',
+          border: isDark ? 'rgba(52,211,153,0.32)' : 'rgba(5,150,105,0.2)',
+          bar: isDark ? '#2DD4BF' : '#0D9488',
+        }
+    : null;
+  const overallOverPace = Boolean(
+    overall && isCurrentMonth && overall.percent_used > monthElapsedPct + 10 && overall.status !== 'exceeded'
+  );
 
   // Dynamic goal contribution chips scaled from remaining goal amount
   const getGoalQuickAmounts = (remaining: number): number[] => {
@@ -317,71 +352,169 @@ export default function BudgetsScreen() {
           </View>
         ) : null}
 
-        {/* Overall Monthly Budget Hero Card */}
-        <View style={[styles.heroBudgetCard, { backgroundColor: isDark ? '#0B1C34' : '#0F4C5C' }]}>
-          <View style={StyleSheet.absoluteFill}>
+        {/* Overall Monthly Budget Hero Card (Compact & Calm) */}
+        <View
+          style={[
+            styles.heroBudgetCard,
+            {
+              backgroundColor: colors.heroBg,
+              borderColor: colors.heroBorder,
+              shadowColor: colors.heroShadowColor,
+              shadowOpacity: isDark ? 0.3 : 0.1,
+            },
+          ]}
+        >
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
             <Svg width="100%" height="100%">
               <Defs>
-                <LinearGradient id="bBg" x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#0B1C34' : '#0D626B'} />
-                  <Stop offset="100%" stopColor={isDark ? '#122E4D' : '#1A3E63'} />
+                <LinearGradient id="budgetHeroBg" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0%" stopColor={colors.heroGradStart} />
+                  <Stop offset="100%" stopColor={colors.heroGradMid} />
                 </LinearGradient>
-                <RadialGradient id="bGlow" cx="95%" cy="10%" rx="50%" ry="55%">
-                  <Stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.32" />
-                  <Stop offset="100%" stopColor="#0F4C5C" stopOpacity="0" />
+                <RadialGradient id="budgetHeroGlow1" cx="95%" cy="10%" rx="55%" ry="65%">
+                  <Stop offset="0%" stopColor={colors.heroGlowPrimary} stopOpacity={colors.heroGlowPrimaryOpacity} />
+                  <Stop offset="100%" stopColor={colors.heroGradMid} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect width="100%" height="100%" rx="24" fill="url(#bBg)" />
-              <Rect width="100%" height="100%" rx="24" fill="url(#bGlow)" />
+              <Rect width="100%" height="100%" rx="22" fill="url(#budgetHeroBg)" />
+              <Rect width="100%" height="100%" rx="22" fill="url(#budgetHeroGlow1)" />
             </Svg>
           </View>
 
-          <View style={styles.rowBetween}>
-            <Text style={styles.heroLabel}>Overall Monthly Budget</Text>
-            <Pressable onPress={() => openBudgetModal('overall', overall?.monthly_limit)}>
-              <Text style={styles.editLink}>{overall ? 'Edit Limit' : '+ Set Limit'}</Text>
-            </Pressable>
+          {/* Row 1: Title + Status | Compact Actions */}
+          <View style={styles.heroTopRow}>
+            <View style={styles.heroTitleGroup}>
+              <Text style={[styles.heroEyebrow, { color: colors.onHeroMuted }]} numberOfLines={1}>
+                Overall Monthly Budget
+              </Text>
+              {overallStatusMeta ? (
+                <View style={[styles.heroStatusDot, { backgroundColor: overallStatusMeta.fg }]} />
+              ) : null}
+            </View>
+
+            <View style={styles.heroActions}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.heroActionPill,
+                  { backgroundColor: colors.heroPillBg, borderColor: colors.heroPillBorder },
+                  pressed && { opacity: 0.8 },
+                ]}
+                hitSlop={4}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  router.push({
+                    pathname: '/(tabs)/nemo',
+                    params: { prompt: 'Auto-plan my 50/30/20 monthly budgets based on my income and spending' },
+                  } as any);
+                }}
+              >
+                <Sparkles size={11} color={isDark ? '#FDE68A' : colors.heroAccentAmber} />
+                <Text style={[styles.heroActionText, { color: isDark ? '#FDE68A' : colors.heroAccentAmber }]}>
+                  AI Plan
+                </Text>
+              </Pressable>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.heroActionPill,
+                  { backgroundColor: colors.primary, borderColor: colors.primary },
+                  pressed && { opacity: 0.86 },
+                ]}
+                onPress={() => openBudgetModal('overall', overall?.monthly_limit)}
+              >
+                {overall ? (
+                  <Edit3 size={10} color={colors.onPrimary} />
+                ) : (
+                  <Plus size={11} color={colors.onPrimary} />
+                )}
+                <Text style={[styles.heroActionText, { color: colors.onPrimary }]}>
+                  {overall ? 'Edit' : 'Set Cap'}
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
-          {overall ? (
+          {overall && overallStatusMeta ? (
             <>
-              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
-                <Text style={styles.heroVal}>{formatCurrency(overall.spent, currency)}</Text>
-                <Text style={styles.heroOf}>
-                  / {formatCurrency(overall.monthly_limit, currency)}
-                </Text>
-              </View>
-              <View style={styles.darkTrack}>
+              {/* Row 2: Spent / Limit + % Pill */}
+              <View style={styles.heroMetricRow}>
+                <View style={styles.heroValRow}>
+                  <Text
+                    style={[styles.heroVal, { color: colors.onHero }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                  >
+                    {formatCurrency(overall.spent, currency)}
+                  </Text>
+                  <Text style={[styles.heroOf, { color: colors.onHeroSubtle }]}>
+                    / {formatCurrency(overall.monthly_limit, currency)}
+                  </Text>
+                </View>
+
                 <View
                   style={[
-                    styles.fill,
-                    {
-                      width: `${Math.min(overall.percent_used, 100)}%`,
-                      backgroundColor:
-                        overall.status === 'exceeded'
-                          ? '#F87171'
-                          : overall.status === 'warning'
-                          ? '#FBBF24'
-                          : '#2DD4BF',
-                    },
+                    styles.pctBadge,
+                    { backgroundColor: overallStatusMeta.bg, borderColor: overallStatusMeta.border },
                   ]}
-                />
+                >
+                  <Text style={[styles.pctBadgeText, { color: overallStatusMeta.fg }]}>
+                    {Math.round(overall.percent_used)}%
+                  </Text>
+                </View>
               </View>
+
+              {/* Row 3: Slim Progress Bar with Today Pace Marker */}
+              <View style={styles.trackWrap}>
+                <View style={[styles.heroTrack, { backgroundColor: colors.heroTrackBg }]}>
+                  <View
+                    style={[
+                      styles.fill,
+                      {
+                        width: `${Math.min(Math.max(overall.percent_used, overall.spent > 0 ? 3 : 0), 100)}%`,
+                        backgroundColor: overallStatusMeta.bar,
+                      },
+                    ]}
+                  />
+                </View>
+                {isCurrentMonth ? (
+                  <View
+                    style={[
+                      styles.paceTick,
+                      {
+                        left: `${monthElapsedPct}%`,
+                        backgroundColor: colors.heroPaceMarker,
+                        borderColor: isDark ? '#0B1A30' : '#FFFFFF',
+                      },
+                    ]}
+                    pointerEvents="none"
+                  />
+                ) : null}
+              </View>
+
+              {/* Row 4: Calm Single-Line Footer */}
               <View style={styles.rowBetween}>
-                <Text style={styles.heroSub}>
+                <Text
+                  style={[
+                    styles.heroFootPrimary,
+                    { color: overall.remaining >= 0 ? colors.heroAccentGreen : colors.heroAccentRose },
+                  ]}
+                >
                   {overall.remaining >= 0
-                    ? `${formatCurrency(overall.remaining, currency)} remaining`
+                    ? `${formatCurrency(overall.remaining, currency)} left`
                     : `Over by ${formatCurrency(Math.abs(overall.remaining), currency)}`}
                 </Text>
-                <View style={styles.pctBadgeDark}>
-                  <Text style={styles.pctBadgeDarkText}>{Math.round(overall.percent_used)}% used</Text>
-                </View>
+                <Text style={[styles.heroFootSub, { color: colors.onHeroSubtle }]}>
+                  {isCurrentMonth
+                    ? overall.remaining > 0
+                      ? `${formatCurrency(overallDailySafe, currency)}/day safe · Day ${daysElapsed}/${daysInMo}`
+                      : `Day ${daysElapsed}/${daysInMo} · ${overallOverPace ? 'Spending fast' : overallStatusMeta.label}`
+                    : overallStatusMeta.label}
+                </Text>
               </View>
             </>
           ) : (
-            <View style={{ gap: 6 }}>
-              <Text style={styles.heroSub}>
-                Set a spending cap or tap 50/30/20 above so Nemo can warn you before overspending.
+            <View style={styles.heroEmptyWrap}>
+              <Text style={[styles.heroSub, { color: colors.onHeroMuted }]}>
+                Set a spending cap — or tap AI Plan — so Nemo can track your daily pace.
               </Text>
             </View>
           )}
@@ -860,27 +993,90 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   celebrateSub: { fontSize: 12, color: Colors.text, marginTop: 2 },
 
   heroBudgetCard: {
-    backgroundColor: '#091529',
-    borderRadius: 24,
-    padding: 20,
-    gap: 12,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    gap: 10,
+    borderWidth: 1,
     overflow: 'hidden',
-    ...Shadow.card,
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 16,
+    elevation: 3,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  heroTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+    minWidth: 0,
+  },
+  heroEyebrow: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: 0.1,
+  },
+  heroStatusDot: { width: 6.5, height: 6.5, borderRadius: 3.5 },
+  heroActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  heroActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5.5,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  heroActionText: { fontSize: 11, fontWeight: '800' },
+  heroMetricRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  heroValRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
   },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroLabel: { color: '#CBD5E1', fontSize: 13, fontWeight: '600' },
-  editLink: { color: '#5EEAD4', fontSize: 13, fontWeight: '800' },
-  heroVal: { color: '#FFF', fontSize: 28, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  heroOf: { fontSize: 15, fontWeight: '600', color: '#94A3B8' },
-  heroSub: { color: '#CBD5E1', fontSize: 12.5, fontWeight: '600' },
-  pctBadgeDark: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
+  heroVal: { fontSize: 25, fontWeight: '800', letterSpacing: -0.6, fontVariant: ['tabular-nums'] },
+  heroOf: { fontSize: 13.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  heroSub: { fontSize: 12.5, fontWeight: '500', lineHeight: 18 },
+  pctBadge: {
     paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: Radius.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  pctBadgeDarkText: { color: '#F8FAFC', fontSize: 11, fontWeight: '800' },
-  darkTrack: { height: 8, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 6, overflow: 'hidden' },
+  pctBadgeText: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  trackWrap: { position: 'relative', justifyContent: 'center' },
+  heroTrack: { height: 8, borderRadius: 5, overflow: 'hidden' },
+  paceTick: {
+    position: 'absolute',
+    width: 3,
+    height: 14,
+    marginLeft: -1.5,
+    borderRadius: 2,
+    borderWidth: 1,
+  },
+  heroFootPrimary: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroFootSub: { fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  heroEmptyWrap: { gap: 4 },
 
   metaStrip: { flexDirection: 'row', gap: 10 },
   metaTile: {

@@ -3,6 +3,7 @@ import asyncio
 import calendar
 import json
 import logging
+import re
 from datetime import date
 import asyncpg
 from app.core.config import settings
@@ -16,6 +17,60 @@ CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
 
 def _sym(currency: str | None) -> str:
     return CURRENCY_SYMBOLS.get((currency or "INR").upper(), "₹")
+
+
+def _extract_followups(text: str) -> tuple[str, list[str]]:
+    """Extract and strip trailing <<<FOLLOWUPS: [...]>>> JSON tag from model reply."""
+    raw = text or ""
+    suggestions: list[str] = []
+
+    match = re.search(r"<<<FOLLOWUPS:\s*(.*?)(?:>>>|$)", raw, flags=re.DOTALL | re.IGNORECASE)
+    if match:
+        payload = match.group(1).strip()
+        raw = raw[: match.start()].rstrip()
+        # Try strict JSON array parse first
+        parsed = None
+        json_match = re.search(r"\[.*\]", payload, flags=re.DOTALL)
+        if json_match:
+            try:
+                candidate = json.loads(json_match.group(0))
+                if isinstance(candidate, list):
+                    parsed = candidate
+            except json.JSONDecodeError:
+                parsed = None
+        # Fallback: extract double- or single-quoted items if slightly malformed
+        if parsed is None:
+            parsed = re.findall(r'"([^"\n]{4,72})"', payload) or re.findall(r"'([^'\n]{4,72})'", payload)
+
+        seen: set[str] = set()
+        for item in parsed or []:
+            s = re.sub(r"\s+", " ", str(item)).strip().strip('"\' ')
+            s = re.sub(r"^[-*•\d.)]+\s*", "", s)
+            if 4 <= len(s) <= 72 and s.lower() not in seen:
+                seen.add(s.lower())
+                suggestions.append(s)
+            if len(suggestions) >= 3:
+                break
+
+    # Safety scrub if any partial marker remained
+    raw = re.sub(r"\s*<<<FOLLOWUPS.*$", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+    return raw, suggestions
+
+
+def _normalize_reply_markdown(text: str, fast_voice: bool = False) -> str:
+    """Clean model spacing quirks and ensure tips/markdown render crisply in chat UI."""
+    cleaned = text or ""
+    # Replace narrow/non-breaking spaces that some models emit around ₹ and %
+    cleaned = re.sub(r"[\u00a0\u2009\u200a\u202f]", " ", cleaned)
+    cleaned = re.sub(r"([₹$€£])\s+(\d)", r"\1\2", cleaned)
+    cleaned = re.sub(r"(\d)\s+%", r"\1%", cleaned)
+    cleaned = re.sub(r"≈\s+", "≈ ", cleaned)
+    if not fast_voice:
+        # Turn plain "Tip: ..." lines into styled blockquote callouts
+        cleaned = re.sub(r"(?m)^(?!>)\s*(?:\*\*)?Tip:(?:\*\*)?\s+", "> **Tip:** ", cleaned)
+        # Collapse stray runs of horizontal spaces (keep newlines & table pipes intact)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
 
 
 def _parse_json_safe(val, default):
@@ -210,6 +265,44 @@ NEMO_TOOLS = [
                     "route": {"type": "string", "description": "Deep-link route like '/(tabs)/budgets', '/(tabs)/money', or '/subscriptions'"},
                 },
                 "required": ["title", "cadence"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apply_auto_budget_plan",
+            "description": "Automatically calculate and save an overall monthly budget plus smart category caps (e.g. 50/30/20 Needs/Wants/Savings split) based on the user's income and current spending.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "needs_pct": {"type": "number", "description": "Percent of income for needs (default 50)"},
+                    "wants_pct": {"type": "number", "description": "Percent of income for wants (default 30)"},
+                    "savings_pct": {"type": "number", "description": "Percent of income for savings (default 20)"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "audit_subscriptions",
+            "description": "Audit the user's recurring bills and subscriptions, calculating monthly and annualized cost and highlighting the biggest items to review or trim.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_budget_or_goal",
+            "description": "Delete a monthly budget cap by category name or delete a savings goal by name when the user explicitly asks to remove it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["budget", "goal"]},
+                    "name": {"type": "string", "description": "Category name (e.g. 'Shopping', 'overall') or savings goal name"},
+                },
+                "required": ["kind", "name"],
             },
         },
     },
@@ -647,6 +740,109 @@ async def _execute_tool(
         }
         return {"ok": True, "ready_to_activate": True, **card}, card
 
+    if tool_name == "apply_auto_budget_plan":
+        total_income = float(snapshot["summary"]["total_income"] or 0)
+        if total_income <= 0:
+            return {"ok": False, "error": "No monthly income recorded yet. Ask the user to share their income first."}, {
+                "tool": tool_name,
+                "status": "warning",
+                "title": "Need monthly income to plan budgets",
+                "subtitle": "Add income or tell Nemo your take-home pay first.",
+            }
+        needs_pct = max(20.0, min(80.0, float(args.get("needs_pct") or 50)))
+        wants_pct = max(5.0, min(60.0, float(args.get("wants_pct") or 30)))
+        savings_pct = max(0.0, 100.0 - needs_pct - wants_pct)
+        spend_pct = max(10.0, needs_pct + wants_pct)
+        overall_cap = round(total_income * (spend_pct / 100.0))
+        needs_pool = round(total_income * (needs_pct / 100.0))
+        wants_pool = round(total_income * (wants_pct / 100.0))
+
+        plan_caps = {
+            "overall": overall_cap,
+            "Housing": round(needs_pool * 0.55),
+            "Groceries": round(needs_pool * 0.25),
+            "Utilities & Bills": round(needs_pool * 0.20),
+            "Food & Dining": round(wants_pool * 0.38),
+            "Shopping": round(wants_pool * 0.34),
+            "Entertainment": round(wants_pool * 0.16),
+            "Subscriptions": round(wants_pool * 0.12),
+        }
+        async with conn.transaction():
+            for cat, cap in plan_caps.items():
+                await conn.execute(
+                    """
+                    INSERT INTO budgets (user_id, category, monthly_limit, month_key)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (user_id, category, month_key)
+                    DO UPDATE SET monthly_limit = EXCLUDED.monthly_limit
+                    """,
+                    user_id,
+                    cat,
+                    max(0, cap),
+                    month_key,
+                )
+        card = {
+            "tool": tool_name,
+            "status": "success",
+            "title": f"Auto-Planned {int(needs_pct)}/{int(wants_pct)}/{int(savings_pct)} Budgets",
+            "subtitle": f"Overall cap {sym}{overall_cap:,.0f}/mo across 7 categories",
+        }
+        return {"ok": True, "month_key": month_key, "savings_target": round(total_income * savings_pct / 100.0), "budgets": plan_caps}, card
+
+    if tool_name == "audit_subscriptions":
+        recurring = snapshot.get("recurring_transactions") or []
+        monthly_total = round(sum(float(t["amount"]) for t in recurring), 2)
+        annual_total = round(monthly_total * 12, 2)
+        sorted_items = sorted(recurring, key=lambda x: float(x["amount"]), reverse=True)
+        top_items = [
+            {"name": t["description"] or t["category"], "category": t["category"], "monthly": float(t["amount"]), "annual": round(float(t["amount"]) * 12, 2)}
+            for t in sorted_items[:8]
+        ]
+        card = {
+            "tool": tool_name,
+            "status": "warning" if monthly_total > 0 and float(snapshot["summary"]["total_income"] or 0) > 0 and (monthly_total / float(snapshot["summary"]["total_income"])) > 0.12 else "success",
+            "title": f"Audited {len(recurring)} Recurring Bills",
+            "subtitle": f"{sym}{monthly_total:,.0f}/mo · {sym}{annual_total:,.0f}/yr total",
+        }
+        return {"ok": True, "count": len(recurring), "monthly_total": monthly_total, "annual_total": annual_total, "items": top_items}, card
+
+    if tool_name == "delete_budget_or_goal":
+        kind = str(args.get("kind") or "").lower()
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return {"ok": False, "error": "Missing budget category or goal name."}, {"tool": tool_name, "status": "warning", "title": "Could not remove item", "subtitle": "Name was missing."}
+        if kind == "budget":
+            deleted_row = await conn.fetchrow(
+                "DELETE FROM budgets WHERE user_id = $1 AND LOWER(category) = LOWER($2) AND month_key = $3 RETURNING id, category",
+                user_id,
+                name,
+                month_key,
+            )
+            if not deleted_row:
+                return {"ok": False, "error": f"No budget found for '{name}' this month."}, {"tool": tool_name, "status": "warning", "title": f"No {name} budget found", "subtitle": "Nothing was removed."}
+            card = {
+                "tool": tool_name,
+                "status": "success",
+                "title": f"Removed {deleted_row['category']} Budget",
+                "subtitle": f"Cleared for {month_key}",
+            }
+            return {"ok": True, "deleted": deleted_row["category"]}, card
+        else:
+            deleted_row = await conn.fetchrow(
+                "DELETE FROM savings_goals WHERE user_id = $1 AND LOWER(name) LIKE LOWER($2) RETURNING id, name",
+                user_id,
+                f"%{name}%",
+            )
+            if not deleted_row:
+                return {"ok": False, "error": f"No savings goal matching '{name}' found."}, {"tool": tool_name, "status": "warning", "title": f"No '{name}' goal found", "subtitle": "Nothing was removed."}
+            card = {
+                "tool": tool_name,
+                "status": "success",
+                "title": f"Removed Goal: {deleted_row['name']}",
+                "subtitle": "Deleted from Savings Goals",
+            }
+            return {"ok": True, "deleted": deleted_row["name"]}, card
+
     raise ValueError(f"Unknown tool: {tool_name}")
 
 
@@ -765,9 +961,20 @@ async def run_nemo_agent(
         if fast_voice
         else """CONCISE, SCANNABLE STYLE (keep tokens lean, never truncate):
 - Simple greeting / "who are you": 2–4 friendly sentences, no table.
-- Log/budget action confirmation: 1–2 crisp lines with the updated remaining budget & daily safe spend, optional tiny tip, NO table.
+- Log/single-budget confirmation: 1–2 crisp lines with updated remaining budget & daily safe spend, optional `> **Tip:**` line, NO table.
+- Auto-plan / multi-category budget setup: 1-line summary with **bold** totals + compact 2-column Markdown table (`| Category | Monthly Cap |`) + one `> **Tip:**` line. Never list multiple categories inline with `|`.
 - Comparisons / debt plans / audits: 1-line headline + compact table (max 5 rows, 2–3 short columns) + 2–4 brief bullets + one `> Tip:` line + one short next-step question.
-- Never write walls of text or repetitive filler. Always finish your thought cleanly."""
+- Never write walls of text or repetitive filler. Always finish your thought cleanly.
+
+DYNAMIC FOLLOW-UP CHIPS (REQUIRED IN TEXT CHAT):
+- On the VERY LAST line of every reply, append exactly:
+  <<<FOLLOWUPS: ["Prompt 1", "Prompt 2", "Prompt 3"]>>>
+- Each prompt must be 3–8 words, written from the USER's perspective (tappable next message to send to you), and SPECIFIC to the topic/numbers/actions in this exact turn.
+- Examples:
+  - After a 50/30/20 auto-plan: ["Trim my Shopping cap", "Set a savings goal target", "How much can I spend daily?"]
+  - After logging a coffee: ["Check remaining Food budget", "Show today's safe spend", "Undo that expense"]
+  - After a greeting: ["Plan my monthly budget", "Review my top expenses", "Check my savings goals"]
+- Do NOT repeat generic prompts like "Give me 3 ways to cut spending" unless the user specifically asked to cut spending."""
     )
 
     system_prompt = f"""You are Nemo, a warm, sharp personal finance companion.
@@ -836,7 +1043,7 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                     conn, user_id, tc.function.name, args, snapshot
                 )
                 tool_actions.append(ui_card)
-                if tc.function.name not in ("check_affordability", "get_spending_comparison", "forecast_goal_date", "create_reminder"):
+                if tc.function.name not in ("check_affordability", "get_spending_comparison", "forecast_goal_date", "create_reminder", "audit_subscriptions"):
                     did_mutate_finance = True
             except Exception as exc:
                 result_payload = {"ok": False, "error": str(exc)}
@@ -869,13 +1076,38 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                     "safe_daily_spend": round(max(fresh_pool, 0.0) / days_left, 2),
                     "days_left": days_left,
                 }
+                ran_auto_plan = any(a.get("tool") == "auto_plan_budgets" for a in tool_actions)
+                followup_tail = (
+                    ""
+                    if fast_voice
+                    else (
+                        " On the very last line, append exactly "
+                        '`<<<FOLLOWUPS: ["short specific user follow-up 1", "follow-up 2", "follow-up 3"]>>>` '
+                        "tailored to this exact action and figures (no generic filler)."
+                    )
+                )
+                if ran_auto_plan and not fast_voice:
+                    post_instr = (
+                        "Format your reply in clean Markdown (do NOT cram categories onto one line with `|`): "
+                        "start with 1 crisp summary line using **bold** totals (spending budget & savings target), "
+                        "then a compact 2-column Markdown table (`| Category | Monthly Cap |` with a `| --- | ---: |` separator row) "
+                        "showing the saved budgets from the tool output, "
+                        "and end with a single `> **Tip:** ...` line. Use normal spaces (no non-breaking spaces)."
+                        + followup_tail
+                    )
+                else:
+                    post_instr = (
+                        "Reply briefly in 1–3 crisp Markdown lines with **bold** key amounts "
+                        "+ one optional `> **Tip:** ...` line. Never list multiple items inline with `|`. No large table."
+                        + followup_tail
+                    )
                 messages.append(
                     {
                         "role": "system",
                         "content": (
                             f"UPDATED POST-ACTION FIGURES (use ONLY these, discard stale values): "
                             f"{json.dumps(post_update, separators=(',', ':'))}. "
-                            f"Reply briefly in 1–3 crisp lines + one optional tip. No large table."
+                            f"{post_instr}"
                         ),
                     }
                 )
@@ -902,6 +1134,14 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
     elif assistant_msg is not None:
         reply_text = (assistant_msg.content or "I'm here! Ask me anything about your monthly budget or expenses.").strip()
 
+    if not fast_voice:
+        reply_text, ai_follow_ups = _extract_followups(reply_text)
+    else:
+        reply_text, _ = _extract_followups(reply_text)
+        ai_follow_ups = []
+
+    reply_text = _normalize_reply_markdown(reply_text, fast_voice=fast_voice)
+
     # 4. Determine reactive Nemo Mood
     mood = "idle"
     if any(a.get("status") == "warning" for a in tool_actions):
@@ -913,21 +1153,44 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
     elif any(w in reply_text.lower() for w in ("great", "nice", "on track", "saved", "comfortable")):
         mood = "happy"
 
-    # 5. Smart contextual follow-up chips (grounded & deterministic)
-    follow_ups: list[str] = []
-    if any(a["tool"] == "log_transaction" for a in tool_actions):
-        follow_ups.append("How much do I have left this month?")
-        follow_ups.append("Show my updated category breakdown")
-    elif any(a["tool"] == "check_affordability" for a in tool_actions):
-        follow_ups.append("How can I adjust my budget for it?")
-        follow_ups.append("How much can I safely spend per day?")
-    elif snapshot.get("recurring_transactions"):
-        follow_ups.append("Audit my recurring subscriptions")
-        follow_ups.append("Where am I spending the most?")
-    if snapshot.get("savings_goals"):
-        follow_ups.append("How are my savings goals progressing?")
-    if len(follow_ups) < 3:
-        follow_ups.append("Give me 3 ways to cut spending")
+    # 5. Use AI-generated contextual follow-ups; minimal tool-aware fallback only if omitted
+    follow_ups: list[str] = list(ai_follow_ups)
+    if not fast_voice and not follow_ups:
+        if any(a["tool"] == "auto_plan_budgets" for a in tool_actions):
+            follow_ups = [
+                "Adjust one of my category caps",
+                "Set a savings goal for this plan",
+                "How much can I spend per day?",
+            ]
+        elif any(a["tool"] == "log_transaction" for a in tool_actions):
+            follow_ups = [
+                "How much do I have left this month?",
+                "Show my updated category breakdown",
+                "Undo that last entry",
+            ]
+        elif any(a["tool"] == "check_affordability" for a in tool_actions):
+            follow_ups = [
+                "How can I adjust my budget for it?",
+                "How much can I safely spend per day?",
+                "Check another purchase",
+            ]
+        elif any(a["tool"] == "audit_subscriptions" for a in tool_actions):
+            follow_ups = [
+                "Which subscription should I cancel first?",
+                "Compare my bills to my monthly income",
+                "Set a Subscriptions budget cap",
+            ]
+        else:
+            if snapshot.get("recurring_transactions"):
+                follow_ups.append("Audit my recurring subscriptions")
+            if snapshot.get("savings_goals"):
+                follow_ups.append("Check my savings goal progress")
+            if snapshot.get("category_budgets"):
+                follow_ups.append("Which budget is closest to limit?")
+            else:
+                follow_ups.append("Help me set monthly budgets")
+            if len(follow_ups) < 3:
+                follow_ups.append("Summarize my spending this month")
     follow_ups = follow_ups[:3]
 
     return {

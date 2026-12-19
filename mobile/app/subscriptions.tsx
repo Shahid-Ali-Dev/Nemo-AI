@@ -11,7 +11,7 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { ArrowLeft, MessageCircle, Repeat, Trash2 } from 'lucide-react-native';
 import { MerchantIcon } from '../src/components/MerchantIcon';
 import { NemoMascot } from '../src/components/NemoMascot';
@@ -94,42 +94,75 @@ export default function SubscriptionsScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Hero Annualized Cost Card (Refined Ocean Indigo gradient) */}
-        <View style={[styles.heroCard, { backgroundColor: isDark ? '#0B1C34' : '#1E3A5F' }]}>
-          <View style={StyleSheet.absoluteFill}>
+        {/* Hero Annualized Cost Card (Light coastal peach-aqua / Dark midnight ocean) */}
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: colors.heroBg,
+              borderColor: isDark ? colors.heroBorder : '#EADAD6',
+              shadowColor: isDark ? '#020617' : '#E0533C',
+              shadowOpacity: isDark ? 0.34 : 0.08,
+            },
+          ]}
+        >
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
             <Svg width="100%" height="100%">
               <Defs>
-                <LinearGradient id="subBg" x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#0B1C34' : '#1E3A5F'} />
-                  <Stop offset="100%" stopColor={isDark ? '#1A2D50' : '#2C4B73'} />
+                <LinearGradient id="subHeroBg" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0%" stopColor={isDark ? '#0B1A30' : '#FFF4F1'} />
+                  <Stop offset="55%" stopColor={isDark ? '#152542' : '#F4F7FE'} />
+                  <Stop offset="100%" stopColor={isDark ? '#1A2D50' : '#EAF8F6'} />
                 </LinearGradient>
-                <RadialGradient id="subGlow" cx="90%" cy="15%" rx="55%" ry="60%">
-                  <Stop offset="0%" stopColor="#F06449" stopOpacity="0.3" />
-                  <Stop offset="100%" stopColor="#1E3A5F" stopOpacity="0" />
+                <RadialGradient id="subHeroGlow" cx="92%" cy="10%" rx="56%" ry="60%">
+                  <Stop offset="0%" stopColor={isDark ? '#F06449' : '#FFA18C'} stopOpacity={isDark ? '0.28' : '0.32'} />
+                  <Stop offset="100%" stopColor={isDark ? '#1A2D50' : '#EAF8F6'} stopOpacity="0" />
+                </RadialGradient>
+                <RadialGradient id="subHeroMint" cx="8%" cy="94%" rx="45%" ry="46%">
+                  <Stop offset="0%" stopColor={isDark ? '#2DD4BF' : '#5EEAD4'} stopOpacity={isDark ? '0.18' : '0.24'} />
+                  <Stop offset="100%" stopColor={isDark ? '#0B1A30' : '#FFF4F1'} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect width="100%" height="100%" rx="24" fill="url(#subBg)" />
-              <Rect width="100%" height="100%" rx="24" fill="url(#subGlow)" />
+              <Rect width="100%" height="100%" rx="24" fill="url(#subHeroBg)" />
+              <Rect width="100%" height="100%" rx="24" fill="url(#subHeroGlow)" />
+              <Rect width="100%" height="100%" rx="24" fill="url(#subHeroMint)" />
+              <Circle cx="94%" cy="12%" r="54" stroke={isDark ? 'rgba(255,154,128,0.14)' : 'rgba(240,100,73,0.14)'} strokeWidth="1" fill="none" />
             </Svg>
           </View>
 
           <View style={styles.heroTop}>
-            <Repeat size={15} color="#FF9A80" />
-            <Text style={styles.heroLabel}>
+            <Repeat size={15} color={colors.heroAccentCoral} />
+            <Text style={[styles.heroLabel, { color: colors.onHeroMuted }]}>
               {items.length} active recurring payment{items.length === 1 ? '' : 's'}
             </Text>
           </View>
 
-          <Text style={styles.heroVal}>{formatCurrency(monthlyTotal, currency)}/mo</Text>
+          <Text style={[styles.heroVal, { color: colors.onHero }]}>{formatCurrency(monthlyTotal, currency)}/mo</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <View style={styles.yearBadge}>
-              <Text style={styles.yearBadgeText}>
+            <View
+              style={[
+                styles.yearBadge,
+                {
+                  backgroundColor: isDark ? 'rgba(255,107,74,0.2)' : 'rgba(240,100,73,0.11)',
+                  borderColor: isDark ? 'rgba(255,154,128,0.3)' : 'rgba(240,100,73,0.2)',
+                },
+              ]}
+            >
+              <Text style={[styles.yearBadgeText, { color: isDark ? '#FFB4A2' : '#C2410C' }]}>
                 ≈ {formatCurrency(yearlyTotal, currency)} / year
               </Text>
             </View>
             {nextBill ? (
-              <View style={styles.nextBillBadge}>
-                <Text style={styles.nextBillText}>
+              <View
+                style={[
+                  styles.nextBillBadge,
+                  {
+                    backgroundColor: isDark ? 'rgba(94,234,212,0.18)' : 'rgba(13,148,136,0.1)',
+                    borderColor: isDark ? 'rgba(94,234,212,0.3)' : 'rgba(13,148,136,0.2)',
+                  },
+                ]}
+              >
+                <Text style={[styles.nextBillText, { color: colors.heroAccentTeal }]}>
                   Next: {nextBill.description || nextBill.category} ·{' '}
                   {nextBill.daysUntil === 0 ? 'due today' : `in ${nextBill.daysUntil}d`}
                 </Text>
@@ -137,9 +170,12 @@ export default function SubscriptionsScreen() {
             ) : null}
           </View>
 
-          <Pressable style={styles.auditBtn} onPress={handleAudit}>
-            <MessageCircle size={15} color="#091529" />
-            <Text style={styles.auditBtnText}>Ask Nemo to Audit & Trim</Text>
+          <Pressable
+            style={[styles.auditBtn, { backgroundColor: colors.primary }]}
+            onPress={handleAudit}
+          >
+            <MessageCircle size={15} color={colors.onPrimary} />
+            <Text style={[styles.auditBtnText, { color: colors.onPrimary }]}>Ask Nemo to Audit & Trim</Text>
           </Pressable>
         </View>
 
@@ -319,28 +355,30 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 20,
     overflow: 'hidden',
-    backgroundColor: '#091529',
+    borderWidth: 1,
     gap: 8,
-    ...Shadow.card,
+    shadowOffset: { width: 0, height: 8 },
+    shadowRadius: 18,
+    elevation: 3,
   },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  heroLabel: { color: '#CBD5E1', fontSize: 12.5, fontWeight: '600' },
-  heroVal: { color: '#FFF', fontSize: 34, fontWeight: '800', fontVariant: ['tabular-nums'], letterSpacing: -0.6 },
+  heroLabel: { fontSize: 12.5, fontWeight: '700' },
+  heroVal: { fontSize: 34, fontWeight: '800', fontVariant: ['tabular-nums'], letterSpacing: -0.6 },
   yearBadge: {
-    backgroundColor: 'rgba(255,107,74,0.2)',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: Radius.full,
+    borderWidth: 1,
     alignSelf: 'flex-start',
   },
-  yearBadgeText: { color: '#FFB4A2', fontSize: 12, fontWeight: '800' },
+  yearBadgeText: { fontSize: 12, fontWeight: '800' },
   nextBillBadge: {
-    backgroundColor: 'rgba(94,234,212,0.18)',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: Radius.full,
+    borderWidth: 1,
   },
-  nextBillText: { color: '#99F6E4', fontSize: 11.5, fontWeight: '800' },
+  nextBillText: { fontSize: 11.5, fontWeight: '800' },
   dueBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: Radius.full },
   dueBadgeText: { fontSize: 10, fontWeight: '800' },
   auditBtn: {
@@ -349,11 +387,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    backgroundColor: '#5EEAD4',
-    paddingVertical: 12,
+    paddingVertical: 12.5,
     borderRadius: Radius.full,
   },
-  auditBtnText: { color: '#091529', fontSize: 13.5, fontWeight: '800' },
+  auditBtnText: { fontSize: 13.5, fontWeight: '800' },
   list: { gap: 10 },
   card: {
     flexDirection: 'row',

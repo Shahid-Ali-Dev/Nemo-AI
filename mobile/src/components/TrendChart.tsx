@@ -47,12 +47,14 @@ export function TrendChart({ data, currency = 'INR', masked = false, onSelectMon
         <View style={styles.legendWrap}>
           <View style={styles.legendItem}>
             <View style={[styles.swatch, { backgroundColor: colors.primary }]} />
+            <Text style={[styles.legendTag, { color: colors.textMuted }]}>IN</Text>
             <Text style={[styles.legendText, { color: colors.heroDark }]}>
               {formatCurrency(active.income, currency, { compact: true, masked })}
             </Text>
           </View>
           <View style={styles.legendItem}>
             <View style={[styles.swatch, { backgroundColor: colors.accent }]} />
+            <Text style={[styles.legendTag, { color: colors.textMuted }]}>OUT</Text>
             <Text style={[styles.legendText, { color: colors.heroDark }]}>
               {formatCurrency(active.expenses, currency, { compact: true, masked })}
             </Text>
@@ -122,9 +124,10 @@ const styles = StyleSheet.create({
   detailMonth: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.5 },
   detailNet: { fontSize: 13.5, fontWeight: '800', marginTop: 1, fontVariant: ['tabular-nums'] },
   legendWrap: { flexDirection: 'row', gap: 12 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  legendTag: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.4 },
   swatch: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  legendText: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
   chartArea: {
     flexDirection: 'row',
     alignItems: 'flex-end',

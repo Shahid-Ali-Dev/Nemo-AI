@@ -311,7 +311,7 @@ export function MarkdownMessage({ content }: Props) {
               contentContainerStyle={styles.tableScrollContent}
             >
               <View style={[styles.table, { borderColor: colors.border, width: totalWidth }]}>
-                <View style={[styles.tableHeaderRow, { backgroundColor: isDark ? '#1A2B48' : '#0B162C' }]}>
+                <View style={[styles.tableHeaderRow, { backgroundColor: isDark ? '#1A2B48' : '#E7F4F3' }]}>
                   {block.headers.map((h, ci) => (
                     <Text
                       key={`${key}_h_${ci}`}
@@ -319,6 +319,7 @@ export function MarkdownMessage({ content }: Props) {
                       style={[
                         styles.tableHeaderCell,
                         {
+                          color: isDark ? '#E2E8F0' : colors.heroDark,
                           width: colWidths[ci],
                           textAlign: colAligns[ci],
                           flexShrink: 0,

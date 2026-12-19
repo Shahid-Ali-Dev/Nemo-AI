@@ -1,6 +1,6 @@
 // mobile/src/components/DonutChart.tsx
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { BreakdownSlice } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
@@ -53,22 +53,26 @@ export function DonutChart({
   strokeWidth = 20,
 }: Props) {
   const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
+  const isStacked = screenWidth < 520;
+  const effectiveSize = isStacked ? Math.max(size, 168) : size;
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const focusExpansion = 6; // Headroom so expanded active slice never clips at SVG bounds
-  const radius = (size - strokeWidth - focusExpansion * 2) / 2;
+  const radius = (effectiveSize - strokeWidth - focusExpansion * 2) / 2;
   const circumference = 2 * Math.PI * radius;
-  const center = size / 2;
+  const center = effectiveSize / 2;
+  const innerDiameter = Math.max(radius * 2 - strokeWidth - 10, 76);
 
   let cumulativePct = 0;
   const focused = focusedIndex !== null ? data[focusedIndex] : null;
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, isStacked && styles.wrapStacked]}>
       <Pressable
-        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}
+        style={{ width: effectiveSize, height: effectiveSize, alignItems: 'center', justifyContent: 'center' }}
         onPress={() => setFocusedIndex(null)}
       >
-        <Svg width={size} height={size}>
+        <Svg width={effectiveSize} height={effectiveSize}>
           <Circle
             cx={center}
             cy={center}
@@ -102,42 +106,45 @@ export function DonutChart({
           })}
         </Svg>
 
-        <View style={styles.centerLabel}>
+        <View style={[styles.centerLabel, { width: innerDiameter }]}>
           <Text style={[styles.centerTitle, { color: colors.textSecondary }]} numberOfLines={1}>
             {focused ? focused.category : 'Total Spend'}
           </Text>
-          <Text style={[styles.centerAmount, { color: colors.text }]} numberOfLines={1} adjustsFontSizeToFit>
+          <Text style={[styles.centerAmount, { color: colors.heroDark }]} numberOfLines={1} adjustsFontSizeToFit>
             {formatCurrency(focused ? focused.amount : total, currency, { masked, compact: (focused ? focused.amount : total) >= 100000 })}
           </Text>
           {focused ? (
             <View style={[styles.pctPill, { backgroundColor: `${focused.color}24` }]}>
-              <Text style={[styles.centerPct, { color: focused.color }]}>{focused.percentage}%</Text>
+              <Text style={[styles.centerPct, { color: focused.color }]}>{Math.round(focused.percentage)}%</Text>
             </View>
           ) : (
-            <Text style={[styles.centerHint, { color: colors.textMuted }]}>Tap legend</Text>
+            <Text style={[styles.centerHint, { color: colors.textMuted }]}>Tap category</Text>
           )}
         </View>
       </Pressable>
 
-      <View style={styles.legend}>
+      <View style={[styles.legend, isStacked && styles.legendFull]}>
         {data.slice(0, 6).map((slice, idx) => {
           const isFocused = focusedIndex === idx;
           return (
             <Pressable
               key={slice.category}
-              style={[styles.legendRow, isFocused && { backgroundColor: colors.surfaceMuted }]}
+              style={[
+                styles.legendRow,
+                isFocused && { backgroundColor: colors.primarySoft, borderColor: `${slice.color}55`, borderWidth: 1 },
+              ]}
               onPress={() => setFocusedIndex(isFocused ? null : idx)}
             >
               <View style={[styles.dot, { backgroundColor: slice.color }]} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.legendCat, { color: colors.text }, isFocused && { fontWeight: '800' }]} numberOfLines={1}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.legendCat, { color: colors.heroDark }, isFocused && { fontWeight: '800' }]} numberOfLines={1}>
                   {slice.category}
                 </Text>
               </View>
-              <Text style={[styles.legendAmt, { color: colors.textMuted }]}>
-                {formatCurrency(slice.amount, currency, { masked, compact: true })}
+              <Text style={[styles.legendAmt, { color: colors.textSecondary }]}>
+                {formatCurrency(slice.amount, currency, { masked, compact: slice.amount >= 100000 })}
               </Text>
-              <Text style={[styles.legendPct, { color: isFocused ? slice.color : colors.textSecondary }]}>
+              <Text style={[styles.legendPct, { color: isFocused ? slice.color : colors.heroDark }]}>
                 {Math.round(slice.percentage)}%
               </Text>
             </Pressable>
@@ -159,24 +166,28 @@ const styles = StyleSheet.create({
   },
   badgeDot: { width: 4, height: 4, borderRadius: 2 },
   badgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
-  wrap: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  centerLabel: { position: 'absolute', alignItems: 'center', width: 98 },
+  wrap: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  wrapStacked: { flexDirection: 'column', alignItems: 'center', gap: 14 },
+  centerLabel: { position: 'absolute', alignItems: 'center' },
   centerTitle: { fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
-  centerAmount: { fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
+  centerAmount: { fontSize: 16.5, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
   centerHint: { fontSize: 10, marginTop: 2, fontWeight: '600' },
   pctPill: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: Radius.full, marginTop: 3 },
   centerPct: { fontSize: 10, fontWeight: '800' },
   legend: { flex: 1, gap: 6 },
+  legendFull: { flex: 0, width: '100%', gap: 4 },
   legendRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingVertical: 5,
-    paddingHorizontal: 7,
-    borderRadius: 10,
+    gap: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
-  dot: { width: 9, height: 9, borderRadius: 4.5 },
-  legendCat: { fontSize: 12, fontWeight: '600' },
-  legendAmt: { fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  legendPct: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'], width: 32, textAlign: 'right' },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  legendCat: { fontSize: 13, fontWeight: '600' },
+  legendAmt: { fontSize: 12.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  legendPct: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'], width: 38, textAlign: 'right' },
 });

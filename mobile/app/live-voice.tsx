@@ -44,6 +44,7 @@ import {
   VoiceSttMode,
   useAppPrefsStore,
 } from '../src/store/themeStore';
+import { useTheme } from '../src/theme/useTheme';
 import { Radius, Spacing } from '../src/theme/tokens';
 
 type CallPhase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -66,6 +67,7 @@ function getFallbackPitch(voiceId: NemoVoiceId): number {
 
 export default function LiveVoiceScreen() {
   const router = useRouter();
+  const { colors, isDark } = useTheme();
   const params = useLocalSearchParams<{ sessionId?: string }>();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const liveGlowId = `liveGlow_${uid}`;
@@ -635,12 +637,21 @@ export default function LiveVoiceScreen() {
 
   const glowColor =
     phase === 'listening'
-      ? '#FF8062'
+      ? isDark ? '#FF8062' : '#F06449'
       : phase === 'thinking'
-      ? '#818CF8'
+      ? isDark ? '#818CF8' : '#4F46E5'
       : phase === 'speaking'
-      ? '#34D399'
-      : '#2DD4BF';
+      ? isDark ? '#34D399' : '#059669'
+      : isDark ? '#2DD4BF' : '#0D9488';
+
+  const ambientColor =
+    phase === 'listening'
+      ? '#FFA18C'
+      : phase === 'thinking'
+      ? '#A5B4FC'
+      : phase === 'speaking'
+      ? '#6EE7B7'
+      : '#5EEAD4';
 
   const statusText = paused
     ? 'Muted · Tap mic to resume'
@@ -659,16 +670,19 @@ export default function LiveVoiceScreen() {
     : 'Tap orb to talk';
 
   return (
-    <View style={styles.root}>
-      <StatusBar style="light" />
+    <View style={[styles.root, { backgroundColor: isDark ? '#071321' : '#EFF7FB' }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <View
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFill,
           styles.backdropBase,
+          { backgroundColor: isDark ? '#071321' : '#EFF7FB' },
           Platform.OS === 'web' &&
             ({
-              backgroundImage: `radial-gradient(ellipse 68% 48% at 50% 44%, ${glowColor}55 0%, rgba(14,46,66,0.36) 55%, rgba(7,19,33,0) 100%)`,
+              backgroundImage: isDark
+                ? `radial-gradient(ellipse 68% 48% at 50% 44%, ${glowColor}55 0%, rgba(14,46,66,0.36) 55%, rgba(7,19,33,0) 100%)`
+                : `radial-gradient(ellipse 72% 50% at 50% 44%, ${ambientColor}66 0%, rgba(219,244,242,0.4) 55%, rgba(239,247,251,0) 100%)`,
             } as any),
         ]}
       >
@@ -677,43 +691,59 @@ export default function LiveVoiceScreen() {
             <>
               <Defs>
                 <RadialGradient id={liveGlowId} cx="50%" cy="44%" rx="65%" ry="46%">
-                  <Stop offset="0%" stopColor={glowColor} stopOpacity="0.34" />
-                  <Stop offset="55%" stopColor="#0E2E42" stopOpacity="0.36" />
-                  <Stop offset="100%" stopColor="#071321" stopOpacity="0" />
+                  <Stop offset="0%" stopColor={isDark ? glowColor : ambientColor} stopOpacity={isDark ? '0.34' : '0.42'} />
+                  <Stop offset="55%" stopColor={isDark ? '#0E2E42' : '#CCFBF1'} stopOpacity={isDark ? '0.36' : '0.36'} />
+                  <Stop offset="100%" stopColor={isDark ? '#071321' : '#EFF7FB'} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect width="100%" height="100%" fill="#071321" />
+              <Rect width="100%" height="100%" fill={isDark ? '#071321' : '#EFF7FB'} />
               <Rect width="100%" height="100%" fill={`url(#${liveGlowId})`} />
             </>
           ) : null}
-          <Circle cx="50%" cy="44%" r="138" stroke="rgba(255,255,255,0.08)" strokeWidth="1" fill="none" />
-          <Circle cx="50%" cy="44%" r="178" stroke="rgba(255,255,255,0.05)" strokeWidth="1" strokeDasharray="5 9" fill="none" />
+          <Circle cx="50%" cy="44%" r="138" stroke={colors.heroRingStroke} strokeWidth="1" fill="none" />
+          <Circle cx="50%" cy="44%" r="178" stroke={colors.heroRingDashStroke} strokeWidth="1" strokeDasharray="5 9" fill="none" />
         </Svg>
       </View>
 
       <SafeAreaView style={styles.safe}>
         {/* Top Bar */}
         <View style={styles.topRow}>
-          <View style={styles.livePill}>
+          <View
+            style={[
+              styles.livePill,
+              !isDark && { backgroundColor: 'rgba(255,255,255,0.86)', borderColor: 'rgba(15,41,66,0.1)' },
+            ]}
+          >
             <View style={[styles.liveDot, { backgroundColor: glowColor }]} />
-            <Text style={styles.livePillText}>NEMO LIVE</Text>
+            <Text style={[styles.livePillText, !isDark && { color: colors.onHero }]}>NEMO LIVE</Text>
           </View>
 
           <Pressable
-            style={styles.voiceChip}
+            style={[
+              styles.voiceChip,
+              !isDark && { backgroundColor: 'rgba(255,255,255,0.86)', borderColor: 'rgba(13,148,136,0.22)' },
+            ]}
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
               setVoiceMenuOpen((v) => !v);
             }}
           >
-            <Text style={styles.voiceChipText}>{activeVoiceMeta.label}</Text>
-            <ChevronDown size={13} color="#99F6E4" />
+            <Text style={[styles.voiceChipText, !isDark && { color: colors.primaryDark }]}>{activeVoiceMeta.label}</Text>
+            <ChevronDown size={13} color={isDark ? '#99F6E4' : colors.primaryDark} />
           </Pressable>
         </View>
 
         {/* Expandable 4-Voice Personality & Listening Engine Picker */}
         {voiceMenuOpen ? (
-          <View style={styles.voicePickerRow}>
+          <View
+            style={[
+              styles.voicePickerRow,
+              !isDark && {
+                backgroundColor: 'rgba(255,255,255,0.95)',
+                borderColor: 'rgba(13,148,136,0.2)',
+              },
+            ]}
+          >
             {NEMO_VOICE_OPTIONS.map((v) => {
               const active = v.id === nemoVoice;
               return (
@@ -721,7 +751,8 @@ export default function LiveVoiceScreen() {
                   key={v.id}
                   style={[
                     styles.voiceOpt,
-                    active && styles.voiceOptActive,
+                    !isDark && { backgroundColor: colors.surfaceMuted },
+                    active && [styles.voiceOptActive, !isDark && { backgroundColor: colors.primary }],
                   ]}
                   onPress={() => {
                     Haptics.selectionAsync().catch(() => {});
@@ -729,18 +760,35 @@ export default function LiveVoiceScreen() {
                     setVoiceMenuOpen(false);
                   }}
                 >
-                  <Text style={[styles.voiceOptLabel, active && { color: '#071321' }]}>
+                  <Text
+                    style={[
+                      styles.voiceOptLabel,
+                      !isDark && { color: colors.onHero },
+                      active && { color: isDark ? '#071321' : '#FFFFFF' },
+                    ]}
+                  >
                     {v.label}
                   </Text>
-                  <Text style={[styles.voiceOptTag, active && { color: '#0F3B3E' }]}>
+                  <Text
+                    style={[
+                      styles.voiceOptTag,
+                      !isDark && { color: colors.onHeroSubtle },
+                      active && { color: isDark ? '#0F3B3E' : 'rgba(255,255,255,0.86)' },
+                    ]}
+                  >
                     {v.tag}
                   </Text>
                 </Pressable>
               );
             })}
             {Platform.OS === 'web' ? (
-              <View style={styles.sttToggleWrap}>
-                <Text style={styles.sttToggleLabel}>LISTENING ENGINE</Text>
+              <View
+                style={[
+                  styles.sttToggleWrap,
+                  !isDark && { borderTopColor: colors.border },
+                ]}
+              >
+                <Text style={[styles.sttToggleLabel, !isDark && { color: colors.textMuted }]}>LISTENING ENGINE</Text>
                 <View style={styles.sttToggleRow}>
                   {(
                     [
@@ -752,14 +800,24 @@ export default function LiveVoiceScreen() {
                     return (
                       <Pressable
                         key={opt.id}
-                        style={[styles.sttPill, active && styles.sttPillActive]}
+                        style={[
+                          styles.sttPill,
+                          !isDark && { backgroundColor: colors.surfaceMuted },
+                          active && [styles.sttPillActive, !isDark && { backgroundColor: colors.primary }],
+                        ]}
                         onPress={() => {
                           Haptics.selectionAsync().catch(() => {});
                           setVoiceSttMode(opt.id);
                           setVoiceMenuOpen(false);
                         }}
                       >
-                        <Text style={[styles.sttPillText, active && { color: '#071321' }]}>
+                        <Text
+                          style={[
+                            styles.sttPillText,
+                            !isDark && { color: colors.onHero },
+                            active && { color: isDark ? '#071321' : '#FFFFFF' },
+                          ]}
+                        >
                           {opt.label}
                         </Text>
                       </Pressable>
@@ -779,58 +837,83 @@ export default function LiveVoiceScreen() {
             showPulse={phase !== 'idle' && !paused}
             showShadow
             showEffects
-            darkSurface
+            darkSurface={isDark}
             interactive
             onPress={handleOrbPress}
           />
 
           <View style={styles.statusRow}>
             {phase === 'listening' ? <VoiceWaveform /> : null}
-            {phase === 'thinking' ? <ActivityIndicator color="#A5B4FC" size="small" /> : null}
+            {phase === 'thinking' ? <ActivityIndicator color={isDark ? '#A5B4FC' : colors.indigo} size="small" /> : null}
             <Text style={[styles.statusText, { color: glowColor }]}>{statusText}</Text>
           </View>
 
           {actionBadge ? (
-            <View style={styles.actionPill}>
-              <CheckCircle2 size={14} color="#34D399" />
-              <Text style={styles.actionPillText}>{actionBadge}</Text>
+            <View
+              style={[
+                styles.actionPill,
+                !isDark && { backgroundColor: colors.successSoft, borderColor: colors.successBorder },
+              ]}
+            >
+              <CheckCircle2 size={14} color={isDark ? '#34D399' : colors.success} />
+              <Text style={[styles.actionPillText, !isDark && { color: colors.heroAccentGreen }]}>{actionBadge}</Text>
             </View>
           ) : null}
 
           <View style={styles.captions}>
             {userCaption ? (
-              <Text style={styles.userCaption} numberOfLines={3}>
+              <Text style={[styles.userCaption, !isDark && { color: colors.onHeroMuted }]} numberOfLines={3}>
                 “{userCaption}”
               </Text>
             ) : null}
-            <Text style={styles.nemoCaption} numberOfLines={4}>
+            <Text style={[styles.nemoCaption, !isDark && { color: colors.onHero }]} numberOfLines={4}>
               {nemoCaption}
             </Text>
           </View>
 
-          {errorMsg ? <Text style={styles.errText}>{errorMsg}</Text> : null}
+          {errorMsg ? (
+            <Text
+              style={[
+                styles.errText,
+                !isDark && { backgroundColor: colors.dangerSoft, color: colors.danger },
+              ]}
+            >
+              {errorMsg}
+            </Text>
+          ) : null}
         </View>
 
         {/* Bottom Controls */}
         <View style={styles.controls}>
           <Pressable
-            style={[styles.sideBtn, paused && styles.sideBtnMuted]}
+            style={[
+              styles.sideBtn,
+              !isDark && {
+                backgroundColor: 'rgba(255,255,255,0.9)',
+                borderColor: 'rgba(15,41,66,0.12)',
+              },
+              paused && styles.sideBtnMuted,
+            ]}
             onPress={togglePause}
             accessibilityLabel={paused ? 'Unmute microphone' : 'Mute microphone'}
           >
-            {paused ? <MicOff size={22} color="#FFF" /> : <Mic size={22} color="#FFF" />}
+            {paused ? (
+              <MicOff size={22} color="#FFF" />
+            ) : (
+              <Mic size={22} color={isDark ? '#FFF' : colors.onHero} />
+            )}
           </Pressable>
 
           <Pressable
-            style={[styles.mainOrb, { backgroundColor: glowColor }]}
+            style={[styles.mainOrb, { backgroundColor: glowColor, shadowColor: glowColor }]}
             onPress={handleOrbPress}
           >
             {phase === 'thinking' ? (
-              <ActivityIndicator color="#071321" size="large" />
+              <ActivityIndicator color={isDark ? '#071321' : '#FFFFFF'} size="large" />
             ) : phase === 'listening' ? (
-              <Square size={26} color="#071321" fill="#071321" />
+              <Square size={26} color={isDark ? '#071321' : '#FFFFFF'} fill={isDark ? '#071321' : '#FFFFFF'} />
             ) : (
-              <Mic size={30} color="#071321" />
+              <Mic size={30} color={isDark ? '#071321' : '#FFFFFF'} />
             )}
           </Pressable>
 
