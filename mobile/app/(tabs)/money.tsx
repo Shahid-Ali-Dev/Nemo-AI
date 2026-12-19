@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
   ArrowDownLeft,
@@ -77,6 +77,7 @@ const FREQUENCIES: { key: string; label: string }[] = [
 
 export default function MoneyScreen() {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const params = useLocalSearchParams<{ openModal?: string; filter?: string }>();
   const router = useRouter();
@@ -802,7 +803,7 @@ export default function MoneyScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingId ? 'Edit' : 'Add'} {formType === 'income' ? 'Income' : 'Expense'}
@@ -1050,7 +1051,7 @@ export default function MoneyScreen() {
         onRequestClose={() => setExportOpen(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={[styles.exportSheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.exportSheet, { backgroundColor: colors.surface, borderColor: colors.border, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
               <View>
                 <Text style={[styles.smsTitle, { color: colors.heroDark }]}>Export Transactions</Text>

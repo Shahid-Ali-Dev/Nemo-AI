@@ -131,7 +131,8 @@ export async function stopNemoSpeech() {
 export async function playNemoAudio(
   audioBase64: string | null | undefined,
   fallbackText: string,
-  onDone?: () => void
+  onDone?: () => void,
+  opts?: { pitch?: number; rate?: number }
 ) {
   await stopNemoSpeech();
   activeCancelCb = onDone || null;
@@ -151,8 +152,8 @@ export async function playNemoAudio(
       return;
     }
     Speech.speak(cleanText, {
-      rate: 1.0,
-      pitch: 1.02,
+      rate: opts?.rate ?? 1.04,
+      pitch: opts?.pitch ?? 1.06,
       onDone: finish,
       onStopped: finish,
       onError: finish,

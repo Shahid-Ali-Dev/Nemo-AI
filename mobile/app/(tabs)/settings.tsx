@@ -43,7 +43,13 @@ import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
 import { useNotificationStore } from '../../src/store/notificationStore';
 import { useOnboardingStore } from '../../src/store/onboardingStore';
-import { NemoVoiceId, ThemeMode, useAppPrefsStore } from '../../src/store/themeStore';
+import {
+  NEMO_VOICE_OPTIONS,
+  NemoVoiceId,
+  ThemeMode,
+  VoiceSttMode,
+  useAppPrefsStore,
+} from '../../src/store/themeStore';
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
 import { formatCurrency } from '../../src/utils/format';
@@ -72,6 +78,8 @@ export default function SettingsScreen() {
     setHideBalancesDefault,
     nemoVoice,
     setNemoVoice,
+    voiceSttMode,
+    setVoiceSttMode,
     soundEnabled,
     setSoundEnabled,
     hapticsEnabled,
@@ -88,6 +96,7 @@ export default function SettingsScreen() {
 
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'logout' | 'clear_chats' | 'delete_account'>('logout');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -534,43 +543,22 @@ export default function SettingsScreen() {
         {/* AI & DATA */}
         <Text style={[styles.groupLabel, { color: colors.textMuted }]}>NEMO AI & PRIVACY</Text>
         <View style={[styles.groupCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.themeRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
-                <Mic size={16} color={colors.primary} />
-              </View>
-              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Nemo Voice</Text>
+          <Pressable
+            style={styles.row}
+            onPress={() => setVoiceModalOpen(true)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
+              <Mic size={16} color={colors.primary} />
             </View>
-            <View style={[styles.segPill, { backgroundColor: colors.surfaceMuted }]}>
-              {(
-                [
-                  { id: 'en-US-AvaNeural', label: 'US' },
-                  { id: 'en-IN-NeerjaExpressiveNeural', label: 'India' },
-                ] as { id: NemoVoiceId; label: string }[]
-              ).map((v) => {
-                const active = nemoVoice === v.id;
-                return (
-                  <Pressable
-                    key={v.id}
-                    style={[styles.segOpt, active && { backgroundColor: colors.primary }]}
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setNemoVoice(v.id);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.segOptText,
-                        { color: active ? colors.onPrimary : colors.textSecondary },
-                      ]}
-                    >
-                      {v.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Nemo Voice & Listening</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {NEMO_VOICE_OPTIONS.find((v) => v.id === nemoVoice)?.label || 'Cute Nemo'} ·{' '}
+                {voiceSttMode === 'whisper' ? 'Groq Whisper' : 'Fast Live STT'}
+              </Text>
             </View>
-          </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
 
           <View style={[styles.row, { borderTopColor: colors.surfaceMuted }]}>
             <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
@@ -701,6 +689,96 @@ export default function SettingsScreen() {
             </Text>
             <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => saveProfile()}>
               <Text style={[styles.saveBtnText, { color: isDark ? '#0B162C' : '#FFF' }]}>Save Changes</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Nemo Voice & Listening Modal */}
+      <Modal
+        visible={voiceModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setVoiceModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <View style={styles.dialogHead}>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Nemo Voice & Listening</Text>
+              <Pressable onPress={() => setVoiceModalOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Character Voice</Text>
+            {NEMO_VOICE_OPTIONS.map((v) => {
+              const active = nemoVoice === v.id;
+              return (
+                <Pressable
+                  key={v.id}
+                  style={[
+                    styles.currOption,
+                    {
+                      backgroundColor: active ? colors.primarySoft : colors.bg,
+                      borderColor: active ? colors.primary : colors.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setNemoVoice(v.id as NemoVoiceId);
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
+                      {v.label}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 1 }}>{v.tag}</Text>
+                  </View>
+                  {active ? (
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: colors.primaryDark }}>Active</Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+
+            <Text style={[styles.label, { color: colors.textSecondary, marginTop: 6 }]}>Listening Engine (Speech-to-Text)</Text>
+            <View style={[styles.segPill, { backgroundColor: colors.surfaceMuted }]}>
+              {(
+                [
+                  { id: 'fast', label: 'Instant Live (Default)' },
+                  { id: 'whisper', label: 'Groq Whisper' },
+                ] as { id: VoiceSttMode; label: string }[]
+              ).map((opt) => {
+                const active = voiceSttMode === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    style={[styles.segOpt, { flex: 1, alignItems: 'center' }, active && { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setVoiceSttMode(opt.id);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.segOptText,
+                        { color: active ? colors.onPrimary : colors.textSecondary },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={{ fontSize: 11, color: colors.textMuted, lineHeight: 15.5 }}>
+              {voiceSttMode === 'whisper'
+                ? 'Higher accuracy for Hinglish, accents & noisy rooms (adds ~0.5s upload).'
+                : 'Uses real-time browser captions on Web for fastest replies. Mobile always uses Whisper.'}
+            </Text>
+
+            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => setVoiceModalOpen(false)}>
+              <Text style={[styles.saveBtnText, { color: colors.onPrimary }]}>Done</Text>
             </Pressable>
           </View>
         </View>

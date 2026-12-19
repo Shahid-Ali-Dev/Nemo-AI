@@ -6,10 +6,9 @@ from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
 from app.services.llm_service import extract_onboarding_step
-from app.services.voice_service import DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
+from app.services.voice_service import ALLOWED_VOICES, DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
-ALLOWED_VOICES = {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"}
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 

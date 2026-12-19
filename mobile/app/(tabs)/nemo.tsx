@@ -307,6 +307,10 @@ export default function NemoChatScreen() {
   useFocusEffect(
     useCallback(() => {
       loadSessions();
+      const liveSessionId = useAppPrefsStore.getState().consumePendingLiveSessionId();
+      if (liveSessionId) {
+        openSession(liveSessionId);
+      }
       return () => {
         stopAnySpeech();
       };
@@ -1293,7 +1297,7 @@ export default function NemoChatScreen() {
       >
         <View style={styles.modalBackdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setAttachSheetOpen(false)} />
-          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
             <View style={styles.historyHead}>
               <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Attach to Nemo</Text>
               <Pressable onPress={() => setAttachSheetOpen(false)} hitSlop={8}>
@@ -1345,7 +1349,7 @@ export default function NemoChatScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setEditingMsg(null)} />
-          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
             <View style={styles.historyHead}>
               <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Edit message</Text>
               <Pressable onPress={() => setEditingMsg(null)} hitSlop={8}>
@@ -1481,7 +1485,7 @@ export default function NemoChatScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setRenamingSession(null)} />
-          <View style={[styles.attachSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.attachSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
             <View style={styles.historyHead}>
               <Text style={[styles.historyTitle, { color: colors.heroDark }]}>Rename chat</Text>
               <Pressable onPress={() => setRenamingSession(null)} hitSlop={8}>
@@ -1539,7 +1543,7 @@ export default function NemoChatScreen() {
         onRequestClose={() => setHistoryOpen(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.historySheet}>
+          <View style={[styles.historySheet, { paddingBottom: Math.max(insets.bottom, 16) + 10 }]}>
             <View style={styles.historyHead}>
               <Text style={styles.historyTitle}>Conversation History</Text>
               <Pressable onPress={() => setHistoryOpen(false)} hitSlop={8}>

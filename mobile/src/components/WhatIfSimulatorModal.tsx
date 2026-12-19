@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { ArrowRight, Minus, Plus, RotateCcw, SlidersHorizontal, Target, TrendingUp, X } from 'lucide-react-native';
 import { DashboardData } from '../store/financeStore';
@@ -37,6 +38,7 @@ export function WhatIfSimulatorModal({
   onApplyBudgets,
 }: Props) {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const [trims, setTrims] = useState<Record<string, number>>({});
   const [applying, setApplying] = useState(false);
 
@@ -331,7 +333,7 @@ export function WhatIfSimulatorModal({
             )}
           </ScrollView>
 
-          <View style={[styles.footer, { borderTopColor: colors.border }]}>
+          <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 14) + 8 }]}>
             <Pressable
               style={[
                 styles.applyBtn,

@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { MessageCircle, X } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from './NemoMascot';
@@ -35,6 +36,7 @@ export function AffordabilityModal({
   onAskNemo,
 }: Props) {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const currency = dashboard?.currency || 'INR';
   const symbol = getCurrencySymbol(currency);
 
@@ -111,7 +113,7 @@ export function AffordabilityModal({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
+        <View style={[styles.sheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
           <View style={styles.head}>
             <View>
               <Text style={[styles.title, { color: colors.heroDark }]}>Can I Afford This?</Text>

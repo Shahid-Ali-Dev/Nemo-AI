@@ -9,7 +9,12 @@ from app.db.database import get_pool
 from app.services.agent_service import run_nemo_agent
 from app.services.cloudinary_service import is_cloudinary_configured, upload_bytes_to_cloudinary
 from app.services.pdf_service import analyze_chat_attachment
-from app.services.voice_service import DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
+from app.services.voice_service import (
+    ALLOWED_VOICES,
+    DEFAULT_VOICE,
+    synthesize_speech_base64,
+    transcribe_audio,
+)
 
 logger = logging.getLogger("nemo.chat")
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -184,6 +189,7 @@ async def _process_turn(
     voice: str | None = None,
     attachments: list[dict] | None = None,
     agent_input_override: str | None = None,
+    fast_voice: bool = False,
 ) -> dict:
     att_list = attachments or []
     pool = get_pool()
@@ -218,6 +224,7 @@ async def _process_turn(
             user_id,
             active_session,
             agent_input_override if agent_input_override else text,
+            fast_voice=fast_voice,
         )
 
         saved_msg = await conn.fetchrow(
@@ -236,8 +243,16 @@ async def _process_turn(
             "UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1", active_session
         )
 
-    selected_voice = voice if voice in {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"} else DEFAULT_VOICE
-    audio_b64 = await synthesize_speech_base64(agent_out["reply"], voice=selected_voice) if speak else None
+    selected_voice = voice if voice in ALLOWED_VOICES else DEFAULT_VOICE
+    audio_b64 = (
+        await synthesize_speech_base64(
+            agent_out["reply"],
+            voice=selected_voice,
+            max_chars=240 if fast_voice else 360,
+        )
+        if speak
+        else None
+    )
 
     return {
         "session_id": active_session,
@@ -276,14 +291,27 @@ async def send_voice_message(
     session_id: str | None = Form(None),
     speak: bool = Form(True),
     voice: str | None = Form(None),
-    audio: UploadFile = File(...),
+    transcript_override: str | None = Form(None),
+    fast_voice: bool = Form(True),
+    audio: UploadFile | None = File(None),
     user_id: str = Depends(get_current_user_id),
 ):
-    audio_bytes = await audio.read()
-    transcript = await transcribe_audio(audio_bytes, audio.filename or "chat.m4a")
+    transcript = (transcript_override or "").strip()
+    if not transcript:
+        if audio is None:
+            raise HTTPException(status_code=400, detail="Couldn't hear that clearly. Tap the mic and try again.")
+        audio_bytes = await audio.read()
+        transcript = await transcribe_audio(audio_bytes, audio.filename or "chat.m4a")
     if not transcript:
         raise HTTPException(status_code=400, detail="Couldn't hear that clearly. Tap the mic and try again.")
-    return await _process_turn(user_id, session_id or None, transcript, speak, voice=voice)
+    return await _process_turn(
+        user_id,
+        session_id or None,
+        transcript,
+        speak,
+        voice=voice,
+        fast_voice=fast_voice,
+    )
 
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/gif"}
@@ -471,8 +499,16 @@ async def regenerate_message(
             "UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1", target["session_id"]
         )
 
-    selected_voice = voice if voice in {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"} else DEFAULT_VOICE
-    audio_b64 = await synthesize_speech_base64(agent_out["reply"], voice=selected_voice) if speak else None
+    selected_voice = voice if voice in ALLOWED_VOICES else DEFAULT_VOICE
+    audio_b64 = (
+        await synthesize_speech_base64(
+            agent_out["reply"],
+            voice=selected_voice,
+            max_chars=360,
+        )
+        if speak
+        else None
+    )
 
     return {
         "session_id": session_id,

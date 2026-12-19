@@ -655,6 +655,7 @@ async def run_nemo_agent(
     user_id: str,
     session_id: str,
     user_message: str,
+    fast_voice: bool = False,
 ) -> dict:
     # 1. Load live financial snapshot, profile context & prior conversation context
     snapshot = await compute_financial_snapshot(conn, user_id)
@@ -684,9 +685,10 @@ async def run_nemo_agent(
         SELECT role, content FROM chat_messages
         WHERE session_id = $1
         ORDER BY created_at DESC
-        LIMIT 16
+        LIMIT $2
         """,
         session_id,
+        6 if fast_voice else 16,
     )
     history = [{"role": r["role"], "content": r["content"]} for r in reversed(history_rows)]
 
@@ -753,6 +755,21 @@ async def run_nemo_agent(
         "recent_txns": snapshot["recent_transactions"][:6],
     }
 
+    style_block = (
+        """LIVE VOICE MODE (ULTRA-CONCISE SPOKEN REPLY):
+- You are talking OUT LOUD in real time like a friendly, playful little companion!
+- Reply in 1–2 short, natural spoken sentences (under 35 words total).
+- NO markdown, NO tables, NO bullet lists, NO headings, NO asterisks, NO emojis.
+- Say exact numbers naturally (e.g. "You have 12,400 rupees left this month").
+- Always end cleanly so the user can speak right back."""
+        if fast_voice
+        else """CONCISE, SCANNABLE STYLE (keep tokens lean, never truncate):
+- Simple greeting / "who are you": 2–4 friendly sentences, no table.
+- Log/budget action confirmation: 1–2 crisp lines with the updated remaining budget & daily safe spend, optional tiny tip, NO table.
+- Comparisons / debt plans / audits: 1-line headline + compact table (max 5 rows, 2–3 short columns) + 2–4 brief bullets + one `> Tip:` line + one short next-step question.
+- Never write walls of text or repetitive filler. Always finish your thought cleanly."""
+    )
+
     system_prompt = f"""You are Nemo, a warm, sharp personal finance companion.
 Date: {today.isoformat()} ({days_left} days left in month). Currency: {snapshot['currency']} ({sym}).
 
@@ -764,35 +781,34 @@ ACCURACY & HONESTY RULES:
 - When user asks about an uploaded PDF/image, answer about **that attachment's contents first** — do not dump the full dashboard snapshot.
 - Invoke the matching tool immediately whenever the user asks to log a transaction, set a budget, manage a goal, update profile numbers, or check affordability.
 
-CONCISE, SCANNABLE STYLE (keep tokens lean, never truncate):
-- Simple greeting / "who are you": 2–4 friendly sentences, no table.
-- Log/budget action confirmation: 1–2 crisp lines with the updated remaining budget & daily safe spend, optional tiny tip, NO table.
-- Comparisons / debt plans / audits: 1-line headline + compact table (max 5 rows, 2–3 short columns) + 2–4 brief bullets + one `> Tip:` line + one short next-step question.
-- Never write walls of text or repetitive filler. Always finish your thought cleanly.
+{style_block}
 
 PAST CHATS: {'; '.join(past_topics) if past_topics else 'None'}
 SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
 
     messages = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_message}]
 
-    # 2. First LLM call (with tools enabled + automatic Groq fallback + Gemini emergency fallback)
+    # 2. First LLM call (ultra-fast model for live voice, full reasoning model for text chat)
     tool_actions: list[dict] = []
     did_mutate_finance = False
     assistant_msg = None
+    voice_primary_model = "llama-3.1-8b-instant" if fast_voice else None
+    max_out = 220 if fast_voice else 1024
 
     try:
         first_resp, _used_model = await groq_chat_with_fallback(
             messages=messages,
+            primary_model=voice_primary_model,
             tools=NEMO_TOOLS,
             tool_choice="auto",
-            temperature=0.25,
-            max_tokens=1024,
+            temperature=0.3 if fast_voice else 0.25,
+            max_tokens=max_out,
         )
         assistant_msg = first_resp.choices[0].message
     except Exception as groq_exc:
         logger.warning("All Groq models failed (%s); falling back to Gemini text.", str(groq_exc)[:140])
         reply_text, _gem_model = await asyncio.to_thread(
-            gemini_text_fallback, messages, 0.25, 1024
+            gemini_text_fallback, messages, 0.3 if fast_voice else 0.25, max_out
         )
         reply_text = reply_text or "I'm here! Ask me anything about your monthly budget or expenses."
 
@@ -870,8 +886,9 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
         try:
             second_resp, _used_model2 = await groq_chat_with_fallback(
                 messages=messages,
-                temperature=0.25,
-                max_tokens=900,
+                primary_model=voice_primary_model,
+                temperature=0.3 if fast_voice else 0.25,
+                max_tokens=180 if fast_voice else 900,
             )
             reply_text = (second_resp.choices[0].message.content or "").strip()
         except Exception as groq_exc2:
@@ -879,8 +896,8 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
             reply_text, _gem_model = await asyncio.to_thread(
                 gemini_text_fallback,
                 [m for m in messages if m.get("role") in ("system", "user", "assistant")],
-                0.25,
-                900,
+                0.3 if fast_voice else 0.25,
+                180 if fast_voice else 900,
             )
     elif assistant_msg is not None:
         reply_text = (assistant_msg.content or "I'm here! Ask me anything about your monthly budget or expenses.").strip()

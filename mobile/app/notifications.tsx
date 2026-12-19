@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
   AlertTriangle,
@@ -70,6 +70,7 @@ export default function NotificationsCenterScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { dashboard, fetchDashboard } = useFinanceStore();
+  const insets = useSafeAreaInsets();
   const {
     prefs,
     schedule,
@@ -401,7 +402,7 @@ export default function NotificationsCenterScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={[styles.modalSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.modalSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.modalHead}>
               <Text style={[styles.modalTitle, { color: colors.heroDark }]}>New Custom Reminder</Text>
               <Pressable onPress={() => setModalOpen(false)} hitSlop={8}>

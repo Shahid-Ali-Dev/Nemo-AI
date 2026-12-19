@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Minus, Plus, Wand2, X } from 'lucide-react-native';
 import { useTheme } from '../theme/useTheme';
@@ -36,6 +37,7 @@ export function PaycheckAllocatorModal({
   onApply,
 }: Props) {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [needsPct, setNeedsPct] = useState(50);
   const [wantsPct, setWantsPct] = useState(30);
   const [savingsPct, setSavingsPct] = useState(20);
@@ -100,7 +102,7 @@ export function PaycheckAllocatorModal({
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
+        <View style={[styles.sheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>
           <View style={styles.head}>
             <View>
               <Text style={[styles.title, { color: colors.heroDark }]}>Paycheck Allocator</Text>

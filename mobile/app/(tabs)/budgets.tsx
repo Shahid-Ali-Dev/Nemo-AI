@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import {
@@ -52,6 +52,7 @@ const BUDGET_CATS = [
 
 export default function BudgetsScreen() {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const userCurrency = useAuthStore((s) => s.user?.currency);
   const {
@@ -602,7 +603,7 @@ export default function BudgetsScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Set Monthly Budget</Text>
               <Pressable onPress={() => setBudgetModal(false)} hitSlop={8}>
@@ -655,7 +656,7 @@ export default function BudgetsScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>
                 {editingGoalId ? 'Edit Savings Goal' : 'Create Savings Goal'}

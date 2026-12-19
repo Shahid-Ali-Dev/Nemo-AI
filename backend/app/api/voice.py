@@ -1,7 +1,13 @@
 # backend/app/api/voice.py
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from app.services.voice_service import DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
+from app.services.voice_service import (
+    ALLOWED_VOICES,
+    DEFAULT_VOICE,
+    VOICE_PROFILES,
+    synthesize_speech_base64,
+    transcribe_audio,
+)
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
@@ -23,9 +29,16 @@ async def transcribe_endpoint(audio: UploadFile = File(...)):
     return {"transcript": text}
 
 
+@router.get("/profiles")
+async def list_voice_profiles():
+    return {
+        "default": DEFAULT_VOICE,
+        "profiles": [{"id": vid, **meta} for vid, meta in VOICE_PROFILES.items()],
+    }
+
+
 @router.post("/tts")
 async def tts_endpoint(payload: TTSRequest):
-    allowed = {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"}
-    selected = payload.voice if payload.voice in allowed else DEFAULT_VOICE
+    selected = payload.voice if payload.voice in ALLOWED_VOICES else DEFAULT_VOICE
     audio_b64 = await synthesize_speech_base64(payload.text, voice=selected)
-    return {"audio_base64": audio_b64}
+    return {"audio_base64": audio_b64, "voice": selected}

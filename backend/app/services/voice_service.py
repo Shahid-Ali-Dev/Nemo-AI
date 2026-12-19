@@ -6,7 +6,32 @@ from groq import AsyncGroq
 from app.core.config import settings
 
 groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
-DEFAULT_VOICE = "en-US-AvaNeural"  # Warm, crisp; swap to "en-IN-NeerjaExpressiveNeural" for Indian English
+DEFAULT_VOICE = "en-US-AnaNeural"  # Cute, cheerful Nemo mascot voice
+
+VOICE_PROFILES: dict[str, dict[str, str]] = {
+    "en-US-AnaNeural": {
+        "label": "Cute Nemo",
+        "rate": "+8%",
+        "pitch": "+8Hz",
+    },
+    "en-GB-MaisieNeural": {
+        "label": "Peppy UK",
+        "rate": "+6%",
+        "pitch": "+6Hz",
+    },
+    "en-US-AvaNeural": {
+        "label": "Warm US",
+        "rate": "+5%",
+        "pitch": "+0Hz",
+    },
+    "en-IN-NeerjaExpressiveNeural": {
+        "label": "Warm India",
+        "rate": "+5%",
+        "pitch": "+0Hz",
+    },
+}
+
+ALLOWED_VOICES = set(VOICE_PROFILES.keys())
 
 
 def _clean_phrase(text: str) -> str:
@@ -144,12 +169,23 @@ async def transcribe_audio(audio_bytes: bytes, filename: str = "recording.m4a") 
     return str(transcription).strip()
 
 
-async def synthesize_speech_base64(text: str, voice: str = DEFAULT_VOICE) -> str | None:
-    cleaned = strip_markdown_for_tts(text)
+async def synthesize_speech_base64(
+    text: str,
+    voice: str = DEFAULT_VOICE,
+    max_chars: int = 320,
+) -> str | None:
+    cleaned = strip_markdown_for_tts(text, max_chars=max_chars)
     if not cleaned:
         return None
+    profile = VOICE_PROFILES.get(voice) or VOICE_PROFILES[DEFAULT_VOICE]
+    selected_voice = voice if voice in VOICE_PROFILES else DEFAULT_VOICE
     try:
-        communicate = edge_tts.Communicate(cleaned, voice=voice, rate="+2%")
+        communicate = edge_tts.Communicate(
+            cleaned,
+            voice=selected_voice,
+            rate=profile["rate"],
+            pitch=profile["pitch"],
+        )
         audio_chunks: list[bytes] = []
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
