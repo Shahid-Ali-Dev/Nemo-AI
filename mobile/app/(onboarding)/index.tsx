@@ -3,17 +3,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import {
   ArrowLeft,
@@ -30,9 +38,11 @@ import {
   Volume2,
   VolumeX,
   Wallet,
+  X,
 } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
+import { VoiceWaveform } from '../../src/components/VoiceWaveform';
 import { API_BASE_URL, apiRequest, appendFileToFormData } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { useOnboardingStore } from '../../src/store/onboardingStore';
@@ -113,10 +123,12 @@ const EXPENSE_KEYS: {
 export default function OnboardingFlowScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
+  const { height: screenHeight } = useWindowDimensions();
   const nemoVoice = useAppPrefsStore((s) => s.nemoVoice);
   const user = useAuthStore((s) => s.user);
   const currency = user?.currency || 'INR';
   const symbol = getCurrencySymbol(currency);
+  const onboardingMascotSize = screenHeight < 720 ? 116 : 146;
 
   const {
     step,
@@ -131,14 +143,32 @@ export default function OnboardingFlowScreen() {
     mergeVoiceExtraction,
   } = useOnboardingStore();
 
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [recording, setRecording] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [mood, setMood] = useState<NemoMood>('idle');
   const [nemoSpeech, setNemoSpeech] = useState(STEPS[step].prompt);
   const [lastTranscript, setLastTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [editingChip, setEditingChip] = useState<{
+    key: string;
+    label: string;
+    numeric: boolean;
+    value: string;
+  } | null>(null);
+  const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spokenStepRef = useRef<number | null>(null);
   const hydratedProfileRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current) {
+        clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Hydrate saved profile when returning from Settings
   useEffect(() => {
@@ -198,17 +228,16 @@ export default function OnboardingFlowScreen() {
     try {
       setErrorMsg('');
       await stopNemoSpeech();
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Microphone permission is needed for Voice Mode. You can switch to Manual anytime.');
         return;
       }
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
-      const { recording: rec } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      setRecording(rec);
+      setRecording(true);
       setMood('listening');
     } catch {
       setErrorMsg('Could not start microphone recording.');
@@ -222,21 +251,30 @@ export default function OnboardingFlowScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
-      await recording.stopAndUnloadAsync();
-      const uri = recording.getURI();
-      setRecording(null);
+      await audioRecorder.stop();
+      const uri = audioRecorder.uri;
+      setRecording(false);
       if (!uri) throw new Error('Audio file missing.');
 
       const form = new FormData();
       form.append('step_index', String(step));
       form.append('current_draft', JSON.stringify(draft));
+      form.append('voice', nemoVoice);
       await appendFileToFormData(form, 'audio', { uri, name: 'onboarding.m4a', type: 'audio/m4a' });
 
-      const response = await fetch(`${API_BASE_URL}/api/onboarding/voice-step`, {
-        method: 'POST',
-        body: form,
-      });
-      const data = await response.json();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 35000);
+      let response: Response;
+      try {
+        response = await fetch(`${API_BASE_URL}/api/onboarding/voice-step`, {
+          method: 'POST',
+          body: form,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || 'Voice processing failed.');
 
       setLastTranscript(data.transcript);
@@ -247,9 +285,22 @@ export default function OnboardingFlowScreen() {
       if (!voiceMuted) {
         await playNemoAudio(data.audio_base64, data.nemo_reply);
       }
+
+      if (autoAdvance && data.step_complete) {
+        if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          if (step < STEPS.length - 1) setStep(step + 1);
+          else router.push('/(onboarding)/statement');
+        }, 1900);
+      }
     } catch (err: any) {
       setMood('concerned');
-      setErrorMsg(err.message || 'Could not process voice. Try again or switch to Manual.');
+      if (err?.name === 'AbortError') {
+        setErrorMsg('Voice processing timed out. Please try again or switch to Manual.');
+      } else {
+        setErrorMsg(err.message || 'Could not process voice. Try again or switch to Manual.');
+      }
     } finally {
       setProcessing(false);
     }
@@ -288,49 +339,103 @@ export default function OnboardingFlowScreen() {
     return draft.financial_goals.length > 0;
   };
 
-  const renderCapturedSummaryChips = () => {
-    const chips: string[] = [];
+  const saveInlineChipEdit = () => {
+    if (!editingChip) return;
+    Haptics.selectionAsync().catch(() => {});
+    const val = editingChip.numeric
+      ? Number(editingChip.value.replace(/[^0-9.]/g, '')) || 0
+      : editingChip.value.trim();
+
+    if (editingChip.key.startsWith('exp:')) {
+      const expKey = editingChip.key.slice(4) as keyof typeof draft.estimated_expenses;
+      patchExpenses({ [expKey]: Number(val) || 0 });
+    } else {
+      patchDraft({ [editingChip.key]: val } as any);
+    }
+    setEditingChip(null);
+  };
+
+  const getMissingFieldHints = (): string[] => {
+    const missing: string[] = [];
     if (step === 0) {
-      if (draft.full_name) chips.push(`Name: ${draft.full_name}`);
-      if (draft.age_range) chips.push(`Age: ${draft.age_range}`);
-      if (draft.employment_status) chips.push(draft.employment_status);
-      if (draft.occupation) chips.push(draft.occupation);
+      if (!draft.full_name) missing.push('name');
+      if (!draft.age_range) missing.push('age range');
+      if (!draft.employment_status) missing.push('employment');
     } else if (step === 1) {
-      if (draft.monthly_income > 0) chips.push(`Income: ${formatCurrency(draft.monthly_income, currency)}`);
-      if (draft.primary_income_source) chips.push(draft.primary_income_source);
-      if (draft.additional_income > 0) chips.push(`Extra: ${formatCurrency(draft.additional_income, currency)}`);
-      if (draft.pay_frequency) chips.push(`Paid ${draft.pay_frequency}`);
+      if (draft.monthly_income <= 0) missing.push('monthly income');
+      if (!draft.primary_income_source) missing.push('source');
+      if (!draft.pay_frequency) missing.push('pay frequency');
+    } else if (step === 2) {
+      if (totalEstExpenses <= 0) missing.push('monthly expenses (rent, groceries, bills)');
+    } else if (step === 3) {
+      if (draft.current_savings <= 0 && draft.existing_debt <= 0) missing.push('savings or debt');
+    } else {
+      if (draft.financial_goals.length === 0) missing.push('at least 1 goal');
+    }
+    return missing;
+  };
+
+  const renderCapturedSummaryChips = () => {
+    const chips: { key: string; label: string; rawVal: string; numeric: boolean; editable: boolean }[] = [];
+    if (step === 0) {
+      if (draft.full_name) chips.push({ key: 'full_name', label: `Name: ${draft.full_name}`, rawVal: draft.full_name, numeric: false, editable: true });
+      if (draft.age_range) chips.push({ key: 'age_range', label: `Age: ${draft.age_range}`, rawVal: draft.age_range, numeric: false, editable: true });
+      if (draft.employment_status) chips.push({ key: 'employment_status', label: draft.employment_status, rawVal: draft.employment_status, numeric: false, editable: true });
+      if (draft.occupation) chips.push({ key: 'occupation', label: draft.occupation, rawVal: draft.occupation, numeric: false, editable: true });
+    } else if (step === 1) {
+      if (draft.monthly_income > 0) chips.push({ key: 'monthly_income', label: `Income: ${formatCurrency(draft.monthly_income, currency)}`, rawVal: String(draft.monthly_income), numeric: true, editable: true });
+      if (draft.primary_income_source) chips.push({ key: 'primary_income_source', label: draft.primary_income_source, rawVal: draft.primary_income_source, numeric: false, editable: true });
+      if (draft.additional_income > 0) chips.push({ key: 'additional_income', label: `Extra: ${formatCurrency(draft.additional_income, currency)}`, rawVal: String(draft.additional_income), numeric: true, editable: true });
+      if (draft.pay_frequency) chips.push({ key: 'pay_frequency', label: `Paid ${draft.pay_frequency}`, rawVal: draft.pay_frequency, numeric: false, editable: true });
     } else if (step === 2) {
       Object.entries(draft.estimated_expenses).forEach(([k, v]) => {
-        if (v > 0) chips.push(`${k}: ${formatCurrency(v, currency)}`);
+        if (v > 0) chips.push({ key: `exp:${k}`, label: `${k}: ${formatCurrency(v, currency)}`, rawVal: String(v), numeric: true, editable: true });
       });
     } else if (step === 3) {
-      if (draft.current_savings > 0) chips.push(`Savings: ${formatCurrency(draft.current_savings, currency)}`);
-      if (draft.existing_debt > 0) chips.push(`Debt: ${formatCurrency(draft.existing_debt, currency)}`);
-      if (draft.monthly_debt_repayment > 0) chips.push(`EMI: ${formatCurrency(draft.monthly_debt_repayment, currency)}/mo`);
+      if (draft.current_savings > 0) chips.push({ key: 'current_savings', label: `Savings: ${formatCurrency(draft.current_savings, currency)}`, rawVal: String(draft.current_savings), numeric: true, editable: true });
+      if (draft.existing_debt > 0) chips.push({ key: 'existing_debt', label: `Debt: ${formatCurrency(draft.existing_debt, currency)}`, rawVal: String(draft.existing_debt), numeric: true, editable: true });
+      if (draft.monthly_debt_repayment > 0) chips.push({ key: 'monthly_debt_repayment', label: `EMI: ${formatCurrency(draft.monthly_debt_repayment, currency)}/mo`, rawVal: String(draft.monthly_debt_repayment), numeric: true, editable: true });
     } else {
-      draft.financial_goals.forEach((g) => chips.push(g));
-      draft.financial_challenges.forEach((c) => chips.push(c));
+      draft.financial_goals.forEach((g) => chips.push({ key: `goal:${g}`, label: g, rawVal: g, numeric: false, editable: false }));
+      draft.financial_challenges.forEach((c) => chips.push({ key: `chal:${c}`, label: c, rawVal: c, numeric: false, editable: false }));
     }
 
-    if (chips.length === 0) return null;
+    const missing = getMissingFieldHints();
+    if (chips.length === 0 && missing.length === 0) return null;
     return (
       <View style={[styles.capturedBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <Text style={[styles.capturedTitle, { color: colors.textSecondary }]}>
-          Captured by Nemo (tap chip to edit manually)
+          {chips.length > 0 ? 'Captured by Nemo (tap chip to quick-edit)' : 'Say any of these to auto-fill'}
         </Text>
-        <View style={styles.chipWrap}>
-          {chips.map((label) => (
-            <Pressable
-              key={label}
-              style={[styles.capturedChip, { backgroundColor: colors.primarySoft }]}
-              onPress={() => setMode('manual')}
-            >
-              <Check size={12} color={colors.primary} />
-              <Text style={[styles.capturedChipText, { color: colors.heroDark }]}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
+        {chips.length > 0 ? (
+          <View style={styles.chipWrap}>
+            {chips.map((c) => (
+              <Pressable
+                key={c.key}
+                style={[styles.capturedChip, { backgroundColor: colors.primarySoft }]}
+                onPress={() => {
+                  if (c.editable) {
+                    setEditingChip({ key: c.key, label: c.label.split(':')[0], numeric: c.numeric, value: c.rawVal });
+                  } else {
+                    setMode('manual');
+                  }
+                }}
+              >
+                <Check size={12} color={colors.primary} />
+                <Text style={[styles.capturedChipText, { color: colors.heroDark }]}>{c.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {missing.length > 0 ? (
+          <Text style={[styles.missingHint, { color: colors.textMuted }]}>
+            Still needed: {missing.join(' · ')}
+          </Text>
+        ) : (
+          <Text style={[styles.missingHint, { color: colors.success }]}>
+            Step complete — ready for next step!
+          </Text>
+        )}
       </View>
     );
   };
@@ -728,7 +833,7 @@ export default function OnboardingFlowScreen() {
             <View style={styles.voiceStage}>
               <NemoMascot
                 mood={mood}
-                size={152}
+                size={onboardingMascotSize}
                 showPulse={Boolean(recording) || processing}
                 showShadow
                 showEffects
@@ -779,6 +884,27 @@ export default function OnboardingFlowScreen() {
                   : 'Tap to answer by voice'}
               </Text>
 
+              {recording ? (
+                <View style={{ marginTop: 10 }}>
+                  <VoiceWaveform />
+                </View>
+              ) : null}
+
+              <View style={[styles.autoAdvanceRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.autoAdvanceLabel, { color: colors.textSecondary }]}>
+                  Auto-continue when step completes
+                </Text>
+                <Switch
+                  value={autoAdvance}
+                  onValueChange={(v) => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setAutoAdvance(v);
+                  }}
+                  trackColor={{ false: colors.surfaceMuted, true: colors.primary }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
               {renderCapturedSummaryChips()}
             </View>
           ) : (
@@ -803,7 +929,62 @@ export default function OnboardingFlowScreen() {
           </Text>
           <ArrowRight size={18} color={colors.onPrimary} />
         </Pressable>
+        {step >= 1 && draft.monthly_income > 0 ? (
+          <Pressable
+            style={{ alignItems: 'center', paddingTop: 10, paddingBottom: 2 }}
+            hitSlop={6}
+            onPress={() => {
+              stopNemoSpeech();
+              Haptics.selectionAsync().catch(() => {});
+              if (user) {
+                useOnboardingStore.getState().syncToBackend(true).then((u) => {
+                  useAuthStore.getState().setUser(u);
+                  router.replace('/(tabs)/home');
+                }).catch(() => router.replace('/(tabs)/home'));
+              } else {
+                useAuthStore.getState().setPendingOnboarding({ ...draft });
+                router.push('/(auth)/signup');
+              }
+            }}
+          >
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.textMuted }}>
+              Finish later · Jump to Dashboard →
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
+
+      {/* Inline Quick-Edit Modal for Voice-Captured Chips */}
+      <Modal
+        visible={Boolean(editingChip)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingChip(null)}
+      >
+        <View style={styles.chipModalBackdrop}>
+          <View style={[styles.chipModalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[styles.chipModalTitle, { color: colors.heroDark }]}>
+                Edit {editingChip?.label || 'value'}
+              </Text>
+              <Pressable onPress={() => setEditingChip(null)} hitSlop={8}>
+                <X size={18} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              autoFocus
+              keyboardType={editingChip?.numeric ? 'numeric' : 'default'}
+              value={editingChip?.value || ''}
+              onChangeText={(v) => setEditingChip((prev) => (prev ? { ...prev, value: v } : null))}
+              onSubmitEditing={saveInlineChipEdit}
+            />
+            <Pressable style={[styles.nextBtn, { backgroundColor: colors.primary, paddingVertical: 12 }]} onPress={saveInlineChipEdit}>
+              <Text style={[styles.nextBtnText, { color: colors.onPrimary }]}>Save Update</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -840,6 +1021,36 @@ const styles = StyleSheet.create({
   capturedTitle: { fontSize: 12, fontWeight: '700', marginBottom: 8 },
   capturedChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: Radius.full },
   capturedChipText: { fontSize: 12, fontWeight: '700' },
+  missingHint: { fontSize: 11.5, fontWeight: '600', marginTop: 10 },
+  autoAdvanceRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  autoAdvanceLabel: { fontSize: 12, fontWeight: '700' },
+  chipModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(8,18,36,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  chipModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    gap: 12,
+    ...Shadow.card,
+  },
+  chipModalTitle: { fontSize: 16, fontWeight: '800', textTransform: 'capitalize' },
 
   manualTitle: { fontSize: 20, fontWeight: '800', marginBottom: 14, lineHeight: 27 },
   fastTrackCard: {

@@ -2,7 +2,7 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
-import { ArrowUpRight, Sparkles } from 'lucide-react-native';
+import { ArrowUpRight, TrendingUp } from 'lucide-react-native';
 import { DashboardData } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
 import { Radius, Shadow } from '../theme/tokens';
@@ -210,7 +210,7 @@ export function HealthScoreCard({ dashboard, onAskNemo }: Props) {
       {result.tips.length > 0 ? (
         <View style={[styles.tipsBox, { backgroundColor: colors.bg, borderColor: colors.border }]}>
           <View style={styles.tipsHead}>
-            <Sparkles size={13} color={colors.primary} />
+            <TrendingUp size={13} color={colors.primary} />
             <Text style={[styles.tipsHeadText, { color: colors.heroDark }]}>Quick ways to boost your score</Text>
           </View>
           {result.tips.map((t) => (

@@ -7,11 +7,6 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#081224"
-    },
     "android": {
       "package": "com.nemoai.finance",
       "softwareKeyboardLayoutMode": "resize",
@@ -32,7 +27,25 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Nemo AI to access your microphone for voice onboarding and chat.",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#081224"
+        }
+      ],
+      "expo-asset",
+      "expo-web-browser"
     ],
     "extra": {
       "router": {

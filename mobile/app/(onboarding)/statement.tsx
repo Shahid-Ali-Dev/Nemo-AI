@@ -26,7 +26,6 @@ import {
   FileText,
   Repeat,
   ShieldCheck,
-  Sparkles,
   Square,
   Trash2,
   UploadCloud,
@@ -474,6 +473,12 @@ export default function BankStatementScreen() {
           <Text style={[styles.uploadSub, { color: colors.textSecondary }]}>
             PDF up to 10 MB · Unprotected digital statement
           </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 }}>
+            <ShieldCheck size={13} color={colors.success} />
+            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.success }}>
+              Parsed in memory · Review every line before saving
+            </Text>
+          </View>
         </Pressable>
 
         <View style={{ flexDirection: 'row', gap: 9 }}>
@@ -482,7 +487,7 @@ export default function BankStatementScreen() {
             onPress={loadSampleStatement}
             disabled={loading}
           >
-            <Sparkles size={14} color={colors.primary} />
+            <FileText size={14} color={colors.primary} />
             <Text style={[styles.altBtnText, { color: colors.primaryDark }]}>Sample PDF</Text>
           </Pressable>
           <Pressable

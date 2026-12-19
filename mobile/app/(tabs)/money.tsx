@@ -6,12 +6,14 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -22,19 +24,25 @@ import {
   ChevronRight,
   Download,
   Edit3,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  MessageCircle,
+  MessageSquareText,
   Plus,
   Repeat,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react-native';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
+import { MerchantIcon } from '../../src/components/MerchantIcon';
+import { apiRequest } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { TransactionItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
-import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { Radius, Shadow, Spacing, ThemeColors } from '../../src/theme/tokens';
 import {
   formatCurrency,
   formatMonthLabel,
@@ -69,6 +77,7 @@ const FREQUENCIES: { key: string; label: string }[] = [
 
 export default function MoneyScreen() {
   const { colors, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const params = useLocalSearchParams<{ openModal?: string; filter?: string }>();
   const router = useRouter();
   const userCurrency = useAuthStore((s) => s.user?.currency);
@@ -108,6 +117,58 @@ export default function MoneyScreen() {
 
   // Delete Confirmation State
   const [confirmDelete, setConfirmDelete] = useState<TransactionItem | null>(null);
+
+  // Quick SMS / UPI Paste Parser State
+  const [smsOpen, setSmsOpen] = useState(false);
+  const [smsText, setSmsText] = useState('');
+  const [smsLoading, setSmsLoading] = useState(false);
+  const [smsError, setSmsError] = useState('');
+
+  // Multi-format Export Sheet State
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportingFmt, setExportingFmt] = useState<string | null>(null);
+
+  const handleParseSms = async () => {
+    if (smsText.trim().length < 5) {
+      setSmsError('Paste a bank, card, or UPI transaction alert message.');
+      return;
+    }
+    setSmsError('');
+    setSmsLoading(true);
+    try {
+      const res = await apiRequest<{
+        parsed: {
+          type: 'income' | 'expense';
+          amount: number;
+          category: string;
+          description: string;
+          txn_date: string;
+          is_recurring: boolean;
+        };
+      }>('/api/finance/parse-sms', {
+        method: 'POST',
+        body: JSON.stringify({ text: smsText.trim() }),
+      });
+      const p = res.parsed;
+      setSmsOpen(false);
+      setSmsText('');
+      setEditingId(null);
+      setFormType(p.type);
+      setAmount(String(p.amount));
+      setCategory(p.category);
+      setDescription(p.description);
+      setTxnDate(p.txn_date);
+      setFrequency(p.is_recurring ? 'monthly' : 'one_time');
+      setIsRecurring(p.is_recurring);
+      setFormError('');
+      setModalOpen(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err: any) {
+      setSmsError(err.message || 'Could not parse SMS text.');
+    } finally {
+      setSmsLoading(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -266,37 +327,137 @@ export default function MoneyScreen() {
     }
   };
 
-  const exportCsv = () => {
+  const escapeXml = (val: string) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const escapeHtml = (val: string) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const runExport = async (fmt: 'csv' | 'xls' | 'json' | 'html') => {
     if (filteredTxns.length === 0) {
+      setExportOpen(false);
       showToast('No transactions to export.');
       return;
     }
-    const header = 'Date,Type,Category,Description,Amount,Source,Recurring\n';
-    const rows = filteredTxns
-      .map((t) =>
-        [
-          t.txn_date,
-          t.type,
-          `"${(t.category || '').replace(/"/g, '""')}"`,
-          `"${(t.description || '').replace(/"/g, '""')}"`,
-          t.amount,
-          t.source,
-          t.is_recurring ? 'Yes' : 'No',
-        ].join(',')
-      )
-      .join('\n');
-    const csv = header + rows;
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `nemo_transactions_${periodFilter === 'month' ? selectedMonth : 'all'}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(`Exported ${filteredTxns.length} transactions as CSV.`);
+
+    const periodTag = periodFilter === 'month' ? selectedMonth : 'all';
+    const baseName = `nemo_transactions_${periodTag}`;
+    let fileName = `${baseName}.${fmt}`;
+    let mimeType = 'text/plain;charset=utf-8;';
+    let content = '';
+
+    if (fmt === 'csv') {
+      mimeType = 'text/csv;charset=utf-8;';
+      const header = 'Date,Type,Category,Description,Amount,Currency,Source,Recurring\n';
+      const rows = filteredTxns
+        .map((t) =>
+          [
+            t.txn_date,
+            t.type,
+            `"${(t.category || '').replace(/"/g, '""')}"`,
+            `"${(t.description || '').replace(/"/g, '""')}"`,
+            t.amount.toFixed(2),
+            currency,
+            t.source,
+            t.is_recurring ? 'Yes' : 'No',
+          ].join(',')
+        )
+        .join('\n');
+      content = header + rows;
+    } else if (fmt === 'xls') {
+      mimeType = 'application/vnd.ms-excel;charset=utf-8;';
+      const rowXml = filteredTxns
+        .map(
+          (t) =>
+            `<Row>` +
+            `<Cell><Data ss:Type="String">${escapeXml(t.txn_date)}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${escapeXml(t.type)}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${escapeXml(t.category)}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${escapeXml(t.description || t.category)}</Data></Cell>` +
+            `<Cell><Data ss:Type="Number">${t.amount.toFixed(2)}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${escapeXml(t.source)}</Data></Cell>` +
+            `<Cell><Data ss:Type="String">${t.is_recurring ? 'Yes' : 'No'}</Data></Cell>` +
+            `</Row>`
+        )
+        .join('');
+      content =
+        `<?xml version="1.0"?>` +
+        `<?mso-application progid="Excel.Sheet"?>` +
+        `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+        `<Styles><Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#E6F6F5" ss:Pattern="Solid"/></Style></Styles>` +
+        `<Worksheet ss:Name="Nemo Transactions"><Table>` +
+        `<Row ss:StyleID="hdr">` +
+        `<Cell><Data ss:Type="String">Date</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Type</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Category</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Description</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Amount (${escapeXml(currency)})</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Source</Data></Cell>` +
+        `<Cell><Data ss:Type="String">Recurring</Data></Cell>` +
+        `</Row>${rowXml}</Table></Worksheet></Workbook>`;
+    } else if (fmt === 'json') {
+      mimeType = 'application/json;charset=utf-8;';
+      content = JSON.stringify(
+        {
+          exported_at: new Date().toISOString(),
+          period: periodTag,
+          currency,
+          summary,
+          count: filteredTxns.length,
+          transactions: filteredTxns,
+        },
+        null,
+        2
+      );
     } else {
-      showToast(`Ready: ${filteredTxns.length} rows formatted (use Web to download CSV).`);
+      mimeType = 'text/html;charset=utf-8;';
+      const periodLabel = periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'long') : 'All Time';
+      const rowsHtml = filteredTxns
+        .map(
+          (t) =>
+            `<tr><td>${escapeHtml(t.txn_date)}</td><td>${escapeHtml(t.description || t.category)}</td><td>${escapeHtml(t.category)}</td><td>${t.is_recurring ? 'Yes' : '—'}</td><td style="text-align:right;font-weight:700;color:${t.type === 'income' ? '#059669' : '#0F172A'}">${t.type === 'income' ? '+' : '-'}${escapeHtml(formatCurrency(t.amount, currency))}</td></tr>`
+        )
+        .join('');
+      content = `<!doctype html><html><head><meta charset="utf-8"><title>Nemo AI Report — ${escapeHtml(periodLabel)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;color:#0F172A}h1{margin:0 0 4px}p.sub{color:#64748B;margin:0 0 20px}.cards{display:flex;gap:12px;margin-bottom:24px}.card{flex:1;background:#F4F7FA;padding:14px;border-radius:12px}.lbl{font-size:11px;color:#64748B;text-transform:uppercase;font-weight:700}.val{font-size:20px;font-weight:800;margin-top:4px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:10px 8px;border-bottom:1px solid #E2E8F0;text-align:left}th{background:#E6F6F5;color:#0F766E;font-size:11px;text-transform:uppercase}</style></head><body><h1>Nemo AI Statement</h1><p class="sub">${escapeHtml(periodLabel)} · ${filteredTxns.length} transactions · Exported ${escapeHtml(new Date().toISOString().slice(0, 10))}</p><div class="cards"><div class="card"><div class="lbl">Income</div><div class="val" style="color:#059669">${escapeHtml(formatCurrency(summary.income, currency))}</div></div><div class="card"><div class="lbl">Expenses</div><div class="val">${escapeHtml(formatCurrency(summary.expense, currency))}</div></div><div class="card"><div class="lbl">Net Flow</div><div class="val" style="color:${summary.net >= 0 ? '#0D9488' : '#DC2626'}">${escapeHtml(formatCurrency(summary.net, currency, { showSign: true }))}</div></div></div><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Recurring</th><th style="text-align:right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+    }
+
+    setExportingFmt(fmt);
+    try {
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([content], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(url);
+        setExportOpen(false);
+        showToast(`Exported ${filteredTxns.length} records as .${fmt}`);
+      } else {
+        const uri = `${FileSystem.cacheDirectory || ''}${fileName}`;
+        await FileSystem.writeAsStringAsync(uri, content, { encoding: FileSystem.EncodingType.UTF8 });
+        setExportOpen(false);
+        await Share.share({
+          title: fileName,
+          message: fmt === 'csv' || fmt === 'json' ? content.slice(0, 12000) : `Saved ${fileName} (${filteredTxns.length} records)`,
+          url: uri,
+        }).catch(() => {});
+        showToast(`Prepared ${fileName} (${filteredTxns.length} records)`);
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err: any) {
+      showToast(err?.message || `Could not export .${fmt}`);
+    } finally {
+      setExportingFmt(null);
     }
   };
 
@@ -321,7 +482,7 @@ export default function MoneyScreen() {
         showsVerticalScrollIndicator={false}
         stickyHeaderIndices={[]}
       >
-        {/* Clean, never-overflowing Header */}
+        {/* Clean, Unobstructed Header */}
         <View style={styles.header}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={[styles.title, { color: colors.heroDark }]} numberOfLines={1}>Money & Activity</Text>
@@ -332,11 +493,14 @@ export default function MoneyScreen() {
           </View>
           <Pressable
             style={[styles.csvBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}
-            onPress={exportCsv}
-            accessibilityLabel="Export CSV"
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              setExportOpen(true);
+            }}
+            accessibilityLabel="Export transactions"
           >
-            <Download size={15} color={colors.primaryDark} />
-            <Text style={[styles.csvBtnText, { color: colors.primaryDark }]}>CSV</Text>
+            <Download size={14} color={colors.primaryDark} />
+            <Text style={[styles.csvBtnText, { color: colors.primaryDark }]}>Export</Text>
           </Pressable>
         </View>
 
@@ -413,6 +577,29 @@ export default function MoneyScreen() {
             <Text style={[styles.addExpenseText, { color: colors.onPrimary }]}>Add Expense</Text>
           </Pressable>
         </View>
+
+        {/* Compact Auto-Log from Bank / UPI SMS Strip */}
+        <Pressable
+          style={({ pressed }) => [
+            styles.smsStrip,
+            {
+              backgroundColor: colors.indigoSoft,
+              borderColor: isDark ? 'rgba(129,140,248,0.3)' : '#C7D2FE',
+            },
+            pressed && { opacity: 0.88 },
+          ]}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setSmsError('');
+            setSmsOpen(true);
+          }}
+        >
+          <MessageSquareText size={14} color={colors.indigo} />
+          <Text style={[styles.smsStripText, { color: colors.indigo }]} numberOfLines={1}>
+            Auto-log from Bank / UPI SMS alert
+          </Text>
+          <ChevronRight size={15} color={colors.indigo} />
+        </Pressable>
 
         {/* Search Input */}
         <View style={[styles.searchBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -553,7 +740,7 @@ export default function MoneyScreen() {
                     style={[styles.txnRow, { borderTopColor: colors.surfaceMuted }, idx === 0 && { borderTopWidth: 0 }]}
                     onPress={() => openEditModal(t)}
                   >
-                    <CategoryIcon category={t.category} size={40} iconSize={18} />
+                    <MerchantIcon description={t.description} category={t.category} size={40} iconSize={18} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                         <Text style={[styles.txnTitle, { color: colors.heroDark }]} numberOfLines={1}>
@@ -614,7 +801,7 @@ export default function MoneyScreen() {
                 {editingId ? 'Edit' : 'Add'} {formType === 'income' ? 'Income' : 'Expense'}
               </Text>
               <Pressable onPress={() => setModalOpen(false)} hitSlop={10}>
-                <X size={22} color={Colors.textSecondary} />
+                <X size={22} color={colors.textSecondary} />
               </Pressable>
             </View>
 
@@ -643,12 +830,51 @@ export default function MoneyScreen() {
 
               {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
 
+              {/* 1-Tap Quick-Add Presets (only when adding a new expense) */}
+              {!editingId && formType === 'expense' ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 7, paddingVertical: 2 }}
+                >
+                  {[
+                    { label: 'Coffee', cat: 'Food & Dining', desc: 'Coffee' },
+                    { label: 'Lunch', cat: 'Food & Dining', desc: 'Lunch' },
+                    { label: 'Groceries', cat: 'Groceries', desc: 'Groceries' },
+                    { label: 'Cab / Auto', cat: 'Transportation', desc: 'Cab Ride' },
+                    { label: 'Bill', cat: 'Utilities & Bills', desc: 'Utility Bill' },
+                  ].map((p) => (
+                    <Pressable
+                      key={p.label}
+                      style={[
+                        styles.catChip,
+                        description === p.desc && category === p.cat && styles.catChipActive,
+                      ]}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        setCategory(p.cat);
+                        setDescription(p.desc);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.catChipText,
+                          description === p.desc && category === p.cat && styles.catChipTextActive,
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : null}
+
               <Text style={styles.label}>Amount ({symbol})</Text>
               <TextInput
                 style={styles.amountBigInput}
                 keyboardType="numeric"
                 placeholder="0"
-                placeholderTextColor={Colors.textMuted}
+                placeholderTextColor={colors.textMuted}
                 value={amount}
                 onChangeText={setAmount}
               />
@@ -676,7 +902,7 @@ export default function MoneyScreen() {
               <TextInput
                 style={styles.input}
                 placeholder={formType === 'income' ? 'e.g. Monthly Salary' : 'e.g. Uber to office'}
-                placeholderTextColor={Colors.textMuted}
+                placeholderTextColor={colors.textMuted}
                 value={description}
                 onChangeText={setDescription}
               />
@@ -687,7 +913,7 @@ export default function MoneyScreen() {
                 value={txnDate}
                 onChangeText={setTxnDate}
                 placeholder="2026-12-19"
-                placeholderTextColor={Colors.textMuted}
+                placeholderTextColor={colors.textMuted}
               />
 
               <Text style={styles.label}>Frequency</Text>
@@ -713,7 +939,7 @@ export default function MoneyScreen() {
                 <Switch
                   value={isRecurring}
                   onValueChange={setIsRecurring}
-                  trackColor={{ true: Colors.primary, false: Colors.border }}
+                  trackColor={{ true: colors.primary, false: colors.border }}
                 />
               </View>
 
@@ -725,7 +951,7 @@ export default function MoneyScreen() {
 
               {editingId ? (
                 <Pressable style={styles.askAboutBtn} onPress={askNemoAboutTxn}>
-                  <Sparkles size={14} color={Colors.primary} />
+                  <MessageCircle size={14} color={colors.primary} />
                   <Text style={styles.askAboutText}>Ask Nemo about this transaction</Text>
                 </Pressable>
               ) : null}
@@ -759,11 +985,113 @@ export default function MoneyScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Quick SMS / UPI Paste Parser Modal */}
+      <Modal
+        visible={smsOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSmsOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={[styles.smsDialog, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                <MessageSquareText size={16} color={colors.indigo} />
+                <Text style={[styles.smsTitle, { color: colors.heroDark }]}>Paste Bank / UPI SMS</Text>
+              </View>
+              <Pressable onPress={() => setSmsOpen(false)} hitSlop={8}>
+                <X size={19} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <Text style={[styles.smsSub, { color: colors.textSecondary }]}>
+              Paste any debit, credit, card, or UPI alert — Nemo will extract the amount, merchant, date, and category for you to review.
+            </Text>
+            <TextInput
+              style={[styles.smsInput, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              multiline
+              placeholder='e.g. "Rs. 450.00 debited from A/C XX1234 at Zomato via UPI on 19-12-26"'
+              placeholderTextColor={colors.textMuted}
+              value={smsText}
+              onChangeText={setSmsText}
+              textAlignVertical="top"
+            />
+            {smsError ? (
+              <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '600' }}>{smsError}</Text>
+            ) : null}
+            <Pressable
+              style={[styles.smsBtn, { backgroundColor: colors.primary, opacity: smsLoading ? 0.7 : 1 }]}
+              disabled={smsLoading}
+              onPress={handleParseSms}
+            >
+              <Text style={{ color: colors.onPrimary, fontSize: 14, fontWeight: '800' }}>
+                {smsLoading ? 'Extracting...' : 'Extract Transaction'}
+              </Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Multi-Format Export Sheet */}
+      <Modal
+        visible={exportOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setExportOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.exportSheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <View>
+                <Text style={[styles.smsTitle, { color: colors.heroDark }]}>Export Transactions</Text>
+                <Text style={[styles.smsSub, { color: colors.textMuted }]}>
+                  {filteredTxns.length} record{filteredTxns.length === 1 ? '' : 's'} · {periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'long') : 'All Time'}
+                </Text>
+              </View>
+              <Pressable onPress={() => setExportOpen(false)} hitSlop={8}>
+                <X size={19} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            {[
+              { fmt: 'csv' as const, label: 'CSV Spreadsheet', ext: '.csv', sub: 'Excel, Google Sheets, Numbers', Icon: FileSpreadsheet, tint: colors.success, bg: colors.successSoft },
+              { fmt: 'xls' as const, label: 'Excel Workbook', ext: '.xls', sub: 'Styled headers & typed amount cells', Icon: FileSpreadsheet, tint: colors.primary, bg: colors.primarySoft },
+              { fmt: 'html' as const, label: 'Printable Report (PDF)', ext: '.html', sub: 'Clean summary statement to print or save', Icon: FileText, tint: colors.indigo, bg: colors.indigoSoft },
+              { fmt: 'json' as const, label: 'JSON Backup', ext: '.json', sub: 'Structured data with totals & metadata', Icon: FileCode2, tint: colors.warning, bg: colors.warningSoft },
+            ].map(({ fmt, label, ext, sub, Icon, tint, bg }) => (
+              <Pressable
+                key={fmt}
+                style={({ pressed }) => [
+                  styles.exportOption,
+                  { backgroundColor: colors.bg, borderColor: colors.border },
+                  pressed && { opacity: 0.85 },
+                ]}
+                disabled={exportingFmt !== null}
+                onPress={() => runExport(fmt)}
+              >
+                <View style={[styles.exportIcon, { backgroundColor: bg }]}>
+                  <Icon size={18} color={tint} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.exportLabel, { color: colors.heroDark }]}>
+                    {label} <Text style={{ color: tint, fontWeight: '800' }}>{ext}</Text>
+                  </Text>
+                  <Text style={[styles.exportSub, { color: colors.textMuted }]}>{sub}</Text>
+                </View>
+                <Download size={15} color={exportingFmt === fmt ? tint : colors.textMuted} />
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
   scroll: { paddingHorizontal: 16, paddingTop: Spacing.md, paddingBottom: 120, gap: 12 },
 
@@ -788,6 +1116,63 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   csvBtnText: { fontSize: 12, fontWeight: '800', color: Colors.primaryDark },
+  smsDialog: {
+    width: '92%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    marginVertical: 'auto',
+    borderRadius: 22,
+    padding: 18,
+    borderWidth: 1,
+    gap: 10,
+    ...Shadow.card,
+  },
+  smsTitle: { fontSize: 16.5, fontWeight: '800' },
+  smsSub: { fontSize: 12, lineHeight: 17 },
+  smsInput: {
+    minHeight: 92,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+    fontSize: 13.5,
+  },
+  smsBtn: { paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center', marginTop: 2 },
+  smsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  smsStripText: { flex: 1, fontSize: 12.5, fontWeight: '700' },
+  exportSheet: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    padding: 18,
+    paddingBottom: 28,
+    gap: 10,
+    ...Shadow.card,
+  },
+  exportOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  exportIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exportLabel: { fontSize: 14, fontWeight: '800' },
+  exportSub: { fontSize: 11.5, marginTop: 1 },
 
   toast: {
     backgroundColor: Colors.heroDark,
@@ -970,11 +1355,13 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 16, fontWeight: '800', color: Colors.heroDark },
   emptySub: { fontSize: 13, color: Colors.textSecondary, textAlign: 'center', marginTop: 6, lineHeight: 19 },
 
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.48)', justifyContent: 'flex-end' },
+  modalBackdrop: { flex: 1, backgroundColor: Colors.backdrop, justifyContent: 'flex-end' },
   modalSheet: {
     backgroundColor: Colors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
     padding: Spacing.lg,
     maxHeight: '88%',
   },
@@ -989,7 +1376,7 @@ const styles = StyleSheet.create({
   typeBtn: { flex: 1, paddingVertical: 9, borderRadius: Radius.full, alignItems: 'center' },
   typeBtnActive: { backgroundColor: Colors.primary },
   typeBtnText: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary },
-  typeBtnTextActive: { color: '#FFF' },
+  typeBtnTextActive: { color: Colors.onPrimary },
   label: { fontSize: 12, fontWeight: '700', color: Colors.textSecondary, marginTop: 4 },
   amountBigInput: {
     backgroundColor: Colors.bg,
@@ -1028,7 +1415,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     ...Shadow.card,
   },
-  saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '800' },
+  saveBtnText: { color: Colors.onPrimary, fontSize: 15, fontWeight: '800' },
   askAboutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1043,11 +1430,18 @@ const styles = StyleSheet.create({
 
   dialogBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.52)',
+    backgroundColor: Colors.backdropStrong,
     justifyContent: 'center',
     padding: Spacing.lg,
   },
-  dialog: { backgroundColor: Colors.surface, borderRadius: 24, padding: 20, gap: 14 },
+  dialog: {
+    backgroundColor: Colors.surface,
+    borderRadius: 24,
+    padding: 20,
+    gap: 14,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
   dialogTitle: { fontSize: 18, fontWeight: '800', color: Colors.heroDark },
   dialogBody: { fontSize: 13.5, lineHeight: 20, color: Colors.textSecondary },
   cancelBtn: {

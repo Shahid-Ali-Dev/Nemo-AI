@@ -1,6 +1,9 @@
 # backend/app/api/auth.py
+import secrets
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
+from app.core.config import settings
 from app.core.security import create_access_token, get_current_user_id, hash_password, verify_password
 from app.db.database import get_pool
 
@@ -17,6 +20,12 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str | None = None
+    access_token: str | None = None
+    currency: str = "INR"
 
 
 def _serialize_user(row) -> dict:
@@ -82,6 +91,85 @@ async def login(payload: LoginRequest):
 
     token = create_access_token(str(user["id"]))
     return {"access_token": token, "user": _serialize_user(user)}
+
+
+@router.post("/google")
+async def google_auth(payload: GoogleAuthRequest):
+    if not payload.id_token and not payload.access_token:
+        raise HTTPException(status_code=400, detail="Missing Google authentication token.")
+
+    allowed_ids = {
+        cid.strip()
+        for cid in (settings.GOOGLE_CLIENT_IDS or "").split(",")
+        if cid.strip()
+    }
+
+    email: str | None = None
+    full_name: str = ""
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        if payload.id_token:
+            res = await client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": payload.id_token},
+            )
+            if res.status_code != 200:
+                raise HTTPException(status_code=401, detail="Invalid or expired Google ID token.")
+            info = res.json()
+            if str(info.get("email_verified", "")).lower() != "true":
+                raise HTTPException(status_code=401, detail="Google account email is not verified.")
+            if allowed_ids and info.get("aud") not in allowed_ids:
+                raise HTTPException(status_code=401, detail="Google token audience does not match this app.")
+            email = (info.get("email") or "").lower().strip()
+            full_name = (info.get("name") or info.get("given_name") or "").strip()
+        elif payload.access_token:
+            res = await client.get(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                headers={"Authorization": f"Bearer {payload.access_token}"},
+            )
+            if res.status_code != 200:
+                raise HTTPException(status_code=401, detail="Invalid or expired Google access token.")
+            info = res.json()
+            if not info.get("email_verified", False):
+                raise HTTPException(status_code=401, detail="Google account email is not verified.")
+            email = (info.get("email") or "").lower().strip()
+            full_name = (info.get("name") or info.get("given_name") or "").strip()
+
+    if not email:
+        raise HTTPException(status_code=401, detail="Could not retrieve email from Google.")
+    if not full_name:
+        full_name = email.split("@")[0].replace(".", " ").title()[:80]
+
+    pool = get_pool()
+    is_new_user = False
+    async with pool.acquire() as conn:
+        user = await conn.fetchrow(
+            """
+            SELECT id, email, full_name, currency, onboarding_completed, onboarding_step
+            FROM users WHERE email = $1
+            """,
+            email,
+        )
+        if not user:
+            is_new_user = True
+            random_pw_hash = hash_password(secrets.token_urlsafe(32))
+            async with conn.transaction():
+                user = await conn.fetchrow(
+                    """
+                    INSERT INTO users (email, password_hash, full_name, currency)
+                    VALUES ($1, $2, $3, $4)
+                    RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step
+                    """,
+                    email,
+                    random_pw_hash,
+                    full_name[:80],
+                    (payload.currency or "INR").upper()[:5],
+                )
+                await conn.execute("INSERT INTO financial_profiles (user_id) VALUES ($1)", user["id"])
+                await conn.execute("INSERT INTO notification_prefs (user_id) VALUES ($1)", user["id"])
+
+    token = create_access_token(str(user["id"]))
+    return {"access_token": token, "user": _serialize_user(user), "is_new_user": is_new_user}
 
 
 @router.get("/me")

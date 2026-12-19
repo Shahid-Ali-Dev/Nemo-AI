@@ -1,10 +1,12 @@
 // mobile/src/services/audio.ts
 import { Platform } from 'react-native';
-import { Audio } from 'expo-av';
+import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Speech from 'expo-speech';
 
-let activeSound: Audio.Sound | null = null;
+let activePlayer: AudioPlayer | null = null;
+let activeSub: { remove: () => void } | null = null;
+let activeFileUri: string | null = null;
 let activeCancelCb: (() => void) | null = null;
 
 function cleanSpeechLine(text: string): string {
@@ -106,12 +108,23 @@ export async function stopNemoSpeech() {
     activeCancelCb = null;
     cb();
   }
-  if (activeSound) {
+  if (activeSub) {
     try {
-      await activeSound.stopAsync();
-      await activeSound.unloadAsync();
+      activeSub.remove();
     } catch {}
-    activeSound = null;
+    activeSub = null;
+  }
+  if (activePlayer) {
+    try {
+      activePlayer.pause();
+      activePlayer.remove();
+    } catch {}
+    activePlayer = null;
+  }
+  if (activeFileUri) {
+    const oldUri = activeFileUri;
+    activeFileUri = null;
+    FileSystem.deleteAsync(oldUri, { idempotent: true }).catch(() => {});
   }
 }
 
@@ -149,39 +162,34 @@ export async function playNemoAudio(
 
   try {
     if (Platform.OS === 'web') {
-      const { sound } = await Audio.Sound.createAsync(
-        { uri: `data:audio/mp3;base64,${audioBase64}` },
-        { shouldPlay: true }
-      );
-      activeSound = sound;
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          sound.unloadAsync().catch(() => {});
-          if (activeSound === sound) activeSound = null;
-          finish();
+      const player = createAudioPlayer(`data:audio/mp3;base64,${audioBase64}`);
+      activePlayer = player;
+      activeSub = player.addListener('playbackStatusUpdate', (status) => {
+        if (status.didJustFinish) {
+          stopNemoSpeech();
         }
       });
+      player.play();
       return;
     }
 
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
+    await setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
     });
     const uri = `${FileSystem.cacheDirectory}nemo_tts_${Date.now()}.mp3`;
     await FileSystem.writeAsStringAsync(uri, audioBase64, {
       encoding: FileSystem.EncodingType.Base64,
     });
-    const { sound } = await Audio.Sound.createAsync({ uri }, { shouldPlay: true });
-    activeSound = sound;
-    sound.setOnPlaybackStatusUpdate((status) => {
-      if (status.isLoaded && status.didJustFinish) {
-        sound.unloadAsync().catch(() => {});
-        FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
-        if (activeSound === sound) activeSound = null;
-        finish();
+    activeFileUri = uri;
+    const player = createAudioPlayer(uri);
+    activePlayer = player;
+    activeSub = player.addListener('playbackStatusUpdate', (status) => {
+      if (status.didJustFinish) {
+        stopNemoSpeech();
       }
     });
+    player.play();
   } catch {
     Speech.speak(cleanText, {
       rate: 1.0,

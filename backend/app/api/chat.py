@@ -30,6 +30,10 @@ class ChatSessionRenameIn(BaseModel):
     title: str = Field(min_length=1, max_length=80)
 
 
+class UndoActionIn(BaseModel):
+    action_index: int = Field(ge=0)
+
+
 async def _ensure_session(conn, user_id: str, session_id: str | None, first_msg: str) -> str:
     if session_id:
         exists = await conn.fetchval(
@@ -802,3 +806,133 @@ async def edit_user_message_multipart(
         },
         "did_mutate_finance": agent_out["did_mutate_finance"],
     }
+
+
+@router.post("/messages/{message_id}/undo")
+async def undo_agent_action(
+    message_id: str,
+    payload: UndoActionIn,
+    user_id: str = Depends(get_current_user_id),
+):
+    from datetime import date as _date
+
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT m.id, m.tool_actions
+            FROM chat_messages m
+            JOIN chat_sessions s ON s.id = m.session_id
+            WHERE m.id = $1 AND s.user_id = $2
+            """,
+            message_id,
+            user_id,
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="Message not found.")
+
+        actions = (
+            json.loads(row["tool_actions"])
+            if isinstance(row["tool_actions"], str)
+            else list(row["tool_actions"] or [])
+        )
+        if payload.action_index >= len(actions):
+            raise HTTPException(status_code=400, detail="Action index out of range.")
+
+        act = dict(actions[payload.action_index])
+        if act.get("undone"):
+            return {"undone": True, "tool_actions": actions, "already_undone": True}
+
+        tool = act.get("tool")
+        meta = act.get("undo_meta") or {}
+
+        async with conn.transaction():
+            if tool == "log_transaction" and act.get("entity_id"):
+                await conn.execute(
+                    "DELETE FROM transactions WHERE id = $1 AND user_id = $2",
+                    act["entity_id"],
+                    user_id,
+                )
+            elif meta.get("kind") == "restore_transaction":
+                try:
+                    parsed_dt = _date.fromisoformat(str(meta.get("txn_date", ""))[:10])
+                except ValueError:
+                    parsed_dt = _date.today()
+                await conn.execute(
+                    """
+                    INSERT INTO transactions
+                        (user_id, type, amount, category, description, txn_date, source, is_actual, is_recurring)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8)
+                    """,
+                    user_id,
+                    "income" if meta.get("type") == "income" else "expense",
+                    abs(float(meta.get("amount", 0))),
+                    str(meta.get("category") or "Other"),
+                    str(meta.get("description") or ""),
+                    parsed_dt,
+                    str(meta.get("source") or "ai_agent"),
+                    bool(meta.get("is_recurring", False)),
+                )
+            elif meta.get("kind") == "budget":
+                prev_limit = meta.get("prev_limit")
+                if prev_limit is None:
+                    await conn.execute(
+                        "DELETE FROM budgets WHERE id = $1 AND user_id = $2",
+                        meta["id"],
+                        user_id,
+                    )
+                else:
+                    await conn.execute(
+                        "UPDATE budgets SET monthly_limit = $3 WHERE id = $1 AND user_id = $2",
+                        meta["id"],
+                        user_id,
+                        float(prev_limit),
+                    )
+            elif meta.get("kind") == "goal":
+                if not meta.get("existed"):
+                    await conn.execute(
+                        "DELETE FROM savings_goals WHERE id = $1 AND user_id = $2",
+                        meta["id"],
+                        user_id,
+                    )
+                else:
+                    await conn.execute(
+                        "UPDATE savings_goals SET target_amount = $3, current_amount = $4 WHERE id = $1 AND user_id = $2",
+                        meta["id"],
+                        user_id,
+                        float(meta["prev_target"]),
+                        float(meta["prev_current"]),
+                    )
+            elif meta.get("kind") == "profile":
+                allowed = {
+                    "monthly_income",
+                    "additional_income",
+                    "current_savings",
+                    "existing_debt",
+                    "monthly_debt_repayment",
+                    "occupation",
+                    "pay_frequency",
+                }
+                field = meta.get("field")
+                if field not in allowed:
+                    raise HTTPException(status_code=400, detail="Cannot undo this profile field.")
+                await conn.execute(
+                    f"UPDATE financial_profiles SET {field} = $2, updated_at = NOW() WHERE user_id = $1",
+                    user_id,
+                    meta.get("prev_value"),
+                )
+            else:
+                raise HTTPException(status_code=400, detail="This action cannot be undone.")
+
+            act["undone"] = True
+            if not str(act.get("title", "")).startswith("Undid:"):
+                act["title"] = f"Undid: {act.get('title', 'Action')}"
+            actions[payload.action_index] = act
+
+            await conn.execute(
+                "UPDATE chat_messages SET tool_actions = $2::jsonb WHERE id = $1",
+                message_id,
+                json.dumps(actions),
+            )
+
+    return {"undone": True, "tool_actions": actions, "did_mutate_finance": True}

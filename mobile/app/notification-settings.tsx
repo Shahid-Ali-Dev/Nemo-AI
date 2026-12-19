@@ -19,7 +19,6 @@ import {
   Minus,
   Plus,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react-native';
 import {
   getNotificationPermissionStatus,
@@ -225,7 +224,7 @@ export default function NotificationSettingsScreen() {
         {/* Scheduled Check-Ins with Dynamic Time Picker */}
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <View style={styles.cardHead}>
-            <Sparkles size={16} color={colors.primary} />
+            <Clock size={16} color={colors.primary} />
             <Text style={[styles.cardTitle, { color: colors.heroDark }]}>Scheduled Check-Ins</Text>
           </View>
 

@@ -60,11 +60,13 @@ class TestNemoCore(unittest.TestCase):
         )
         spoken = strip_markdown_for_tts(md)
         self.assertNotIn("**", spoken)
+        self.assertNotIn("*", spoken)
         self.assertNotIn("###", spoken)
         self.assertNotIn("|", spoken)
         self.assertNotIn("`", spoken)
-        self.assertIn("Monthly Breakdown", spoken)
-        self.assertIn("Housing", spoken)
+        # Decorative markdown headings are intentionally skipped for natural speech
+        self.assertNotIn("Monthly Breakdown", spoken)
+        self.assertIn("12,400 rupees", spoken)
         self.assertIn("Shopping", spoken)
 
     def test_currency_symbols(self):
@@ -146,6 +148,10 @@ class TestNemoCore(unittest.TestCase):
         self.assertEqual(snap["summary"]["available_balance"], -500.0)
         self.assertEqual(snap["category_budgets"][0]["status"], "exceeded")
         self.assertEqual(snap["nemo_mood"], "concerned")
+        # Ensure insights use the user's currency symbol ($) and never hardcode INR (₹)
+        combined_insights = " ".join(i["title"] + " " + i["body"] for i in snap["insights"])
+        self.assertIn("$", combined_insights)
+        self.assertNotIn("₹", combined_insights)
 
     def test_monthly_trends_delta(self):
         today = date.today()
@@ -188,6 +194,72 @@ class TestNemoCore(unittest.TestCase):
         self.assertEqual(est["field_confidence"]["monthly_income"], "detected")
         self.assertEqual(est["field_confidence"]["monthly_debt_repayment"], "detected")
         self.assertIn("Reduce debt", est["suggested_goals"])
+
+    def test_finance_service_currency_symbol_helper(self):
+        from app.services.finance_service import _sym as fin_sym
+
+        self.assertEqual(fin_sym("INR"), "₹")
+        self.assertEqual(fin_sym("USD"), "$")
+        self.assertEqual(fin_sym("EUR"), "€")
+        self.assertEqual(fin_sym("GBP"), "£")
+        self.assertEqual(fin_sym("UNKNOWN"), "₹")
+
+    def test_fx_fallback_normalization(self):
+        from app.api.finance import ALLOWED_FX_CODES
+
+        self.assertIn("INR", ALLOWED_FX_CODES)
+        self.assertIn("USD", ALLOWED_FX_CODES)
+        self.assertIn("EUR", ALLOWED_FX_CODES)
+        self.assertIn("GBP", ALLOWED_FX_CODES)
+
+    def test_recurring_deduplication(self):
+        conn = FakeConn(
+            user_row={"full_name": "Aarav", "currency": "INR"},
+            profile=None,
+            txn_rows=[
+                {
+                    "id": "r1",
+                    "type": "expense",
+                    "amount": 649,
+                    "category": "Subscriptions",
+                    "description": "Netflix Standard Plan",
+                    "txn_date": date(2026, 12, 6),
+                    "frequency": "monthly",
+                    "source": "statement",
+                    "is_actual": True,
+                    "is_recurring": True,
+                },
+                {
+                    "id": "r2",
+                    "type": "expense",
+                    "amount": 649,
+                    "category": "Subscriptions",
+                    "description": "NETFLIX.COM Monthly",
+                    "txn_date": date(2026, 12, 18),
+                    "frequency": "monthly",
+                    "source": "manual",
+                    "is_actual": True,
+                    "is_recurring": True,
+                },
+                {
+                    "id": "r3",
+                    "type": "expense",
+                    "amount": 119,
+                    "category": "Subscriptions",
+                    "description": "Spotify Duo",
+                    "txn_date": date(2026, 12, 6),
+                    "frequency": "monthly",
+                    "source": "statement",
+                    "is_actual": True,
+                    "is_recurring": True,
+                },
+            ],
+            budget_rows=[],
+            goal_rows=[],
+        )
+        snap = asyncio.run(compute_financial_snapshot(conn, "u3", "2026-12"))
+        # Two Netflix entries collapse cleanly into one recurring bill + Spotify = 2 total
+        self.assertEqual(len(snap["recurring_transactions"]), 2)
 
 
 if __name__ == "__main__":

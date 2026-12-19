@@ -11,8 +11,8 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
-import { ArrowLeft, Repeat, Sparkles, Trash2 } from 'lucide-react-native';
-import { CategoryIcon } from '../src/components/CategoryIcon';
+import { ArrowLeft, MessageCircle, Repeat, Trash2 } from 'lucide-react-native';
+import { MerchantIcon } from '../src/components/MerchantIcon';
 import { NemoMascot } from '../src/components/NemoMascot';
 import { useFinanceStore } from '../src/store/financeStore';
 import { useAuthStore } from '../src/store/authStore';
@@ -135,10 +135,60 @@ export default function SubscriptionsScreen() {
           </View>
 
           <Pressable style={styles.auditBtn} onPress={handleAudit}>
-            <Sparkles size={15} color="#091529" />
+            <MessageCircle size={15} color="#091529" />
             <Text style={styles.auditBtnText}>Ask Nemo to Audit & Trim</Text>
           </Pressable>
         </View>
+
+        {items.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: colors.textMuted, letterSpacing: 0.7 }}>
+              UPCOMING NEXT 30 DAYS
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10 }}
+            >
+              {items.slice(0, 6).map((item) => {
+                const urgent = item.daysUntil <= 3;
+                return (
+                  <View
+                    key={`cal_${item.id}`}
+                    style={{
+                      width: 118,
+                      backgroundColor: colors.surface,
+                      borderColor: urgent ? colors.warningBorder : colors.border,
+                      borderWidth: 1,
+                      borderRadius: 16,
+                      padding: 11,
+                      gap: 5,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <MerchantIcon description={item.description} category={item.category} size={28} iconSize={13} />
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '800',
+                          color: urgent ? colors.warning : colors.textMuted,
+                        }}
+                      >
+                        {item.daysUntil === 0 ? 'Today' : `${item.daysUntil}d`}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: colors.heroDark }} numberOfLines={1}>
+                      {item.description || item.category}
+                    </Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: colors.primaryDark, fontVariant: ['tabular-nums'] }}>
+                      {formatCurrency(item.amount, currency, { compact: item.amount >= 100000 })}
+                    </Text>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
 
         {items.length === 0 ? (
           <View style={[styles.emptyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -152,7 +202,7 @@ export default function SubscriptionsScreen() {
           <View style={styles.list}>
             {items.map((item) => (
               <View key={item.id} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <CategoryIcon category={item.category} size={44} iconSize={19} />
+                <MerchantIcon description={item.description} category={item.category} size={44} iconSize={19} />
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.itemTitle, { color: colors.heroDark }]} numberOfLines={1}>
                     {item.description || item.category}

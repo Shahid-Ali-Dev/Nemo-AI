@@ -11,7 +11,12 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { CheckCircle2, Mic, MicOff, PhoneOff, Square } from 'lucide-react-native';
@@ -47,9 +52,14 @@ export default function LiveVoiceScreen() {
   const [errorMsg, setErrorMsg] = useState('');
   const [autoVadHint, setAutoVadHint] = useState(Platform.OS !== 'web');
 
+  const audioRecorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
   const mountedRef = useRef(true);
   const pausedRef = useRef(false);
-  const recordingRef = useRef<Audio.Recording | null>(null);
+  const isRecordingRef = useRef(false);
+  const vadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef<CallPhase>('idle');
   const speechDetectedRef = useRef(false);
   const silenceSinceRef = useRef<number | null>(null);
@@ -64,16 +74,22 @@ export default function LiveVoiceScreen() {
     pausedRef.current = paused;
   }, [paused]);
 
-  const cleanupRecording = async () => {
-    const rec = recordingRef.current;
-    recordingRef.current = null;
-    if (rec) {
-      try {
-        rec.setOnRecordingStatusUpdate(null);
-        await rec.stopAndUnloadAsync();
-      } catch {}
+  const clearVadTimer = () => {
+    if (vadTimerRef.current) {
+      clearInterval(vadTimerRef.current);
+      vadTimerRef.current = null;
     }
   };
+
+  const cleanupRecording = useCallback(async () => {
+    clearVadTimer();
+    if (isRecordingRef.current) {
+      isRecordingRef.current = false;
+      try {
+        await audioRecorder.stop();
+      } catch {}
+    }
+  }, [audioRecorder]);
 
   const stopAndProcessRef = useRef<() => Promise<void>>(async () => {});
 
@@ -86,7 +102,7 @@ export default function LiveVoiceScreen() {
       await stopNemoSpeech();
       await cleanupRecording();
 
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Microphone permission required for Live Voice.');
         setPhaseSync('idle');
@@ -94,35 +110,35 @@ export default function LiveVoiceScreen() {
         return;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       });
 
       speechDetectedRef.current = false;
       silenceSinceRef.current = null;
       finishingRef.current = false;
 
-      const { recording } = await Audio.Recording.createAsync({
-        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-        isMeteringEnabled: true,
-      });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
 
       if (!mountedRef.current || pausedRef.current) {
-        await recording.stopAndUnloadAsync().catch(() => {});
+        await audioRecorder.stop().catch(() => {});
         return;
       }
 
-      recordingRef.current = recording;
+      isRecordingRef.current = true;
       setPhaseSync('listening');
       setMood('listening');
       playFeedback('connect');
 
       // Hands-free Silence / End-of-Speech Detection (iOS & Android metering)
       if (Platform.OS !== 'web') {
-        recording.setProgressUpdateInterval(220);
-        recording.setOnRecordingStatusUpdate((status) => {
-          if (!status.isRecording || finishingRef.current) return;
+        clearVadTimer();
+        vadTimerRef.current = setInterval(() => {
+          if (!isRecordingRef.current || finishingRef.current) return;
+          const status = audioRecorder.getStatus();
+          if (!status.isRecording) return;
           if (typeof status.metering !== 'number') {
             setAutoVadHint(false);
             return;
@@ -139,29 +155,28 @@ export default function LiveVoiceScreen() {
               stopAndProcessRef.current();
             }
           }
-        });
+        }, 220);
       }
     } catch {
       setErrorMsg('Could not access microphone. Tap the mic to retry.');
       setPhaseSync('idle');
       setMood('concerned');
     }
-  }, []);
+  }, [audioRecorder, cleanupRecording]);
 
   const stopAndProcess = useCallback(async () => {
-    const rec = recordingRef.current;
-    if (!rec) return;
+    if (!isRecordingRef.current) return;
     finishingRef.current = true;
-    recordingRef.current = null;
+    isRecordingRef.current = false;
+    clearVadTimer();
     setPhaseSync('thinking');
     setMood('thinking');
     setActionBadge(null);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
-      rec.setOnRecordingStatusUpdate(null);
-      await rec.stopAndUnloadAsync();
-      const uri = rec.getURI();
+      await audioRecorder.stop();
+      const uri = audioRecorder.uri;
       if (!uri) throw new Error('Audio capture failed.');
 
       const token = await getStoredToken();
@@ -213,24 +228,35 @@ export default function LiveVoiceScreen() {
       setPhaseSync('idle');
       setMood('concerned');
     }
-  }, [sessionId, nemoVoice, fetchDashboard, startListening]);
+  }, [audioRecorder, sessionId, nemoVoice, fetchDashboard, startListening]);
+
+  const startListeningRef = useRef<() => Promise<void>>(async () => {});
+  const cleanupRecordingRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     stopAndProcessRef.current = stopAndProcess;
   }, [stopAndProcess]);
 
   useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
+  useEffect(() => {
+    cleanupRecordingRef.current = cleanupRecording;
+  }, [cleanupRecording]);
+
+  useEffect(() => {
     mountedRef.current = true;
     const t = setTimeout(() => {
-      startListening();
+      if (mountedRef.current) startListeningRef.current();
     }, 350);
     return () => {
       mountedRef.current = false;
       clearTimeout(t);
-      cleanupRecording();
+      cleanupRecordingRef.current();
       stopNemoSpeech();
     };
-  }, [startListening]);
+  }, []);
 
   const handleOrbPress = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});

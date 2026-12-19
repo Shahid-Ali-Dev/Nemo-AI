@@ -1,8 +1,18 @@
 # backend/app/services/finance_service.py
 import calendar
 import json
+import re
 from datetime import date
 import asyncpg
+
+
+def _merchant_key(description: str, category: str) -> str:
+    """Normalizes merchant descriptions so duplicate charges like 'Netflix Standard' & 'NETFLIX.COM' collapse cleanly."""
+    base = (description or category or "").lower().strip()
+    base = re.sub(r"\b(standard|premium|duo|family|basic|plan|monthly|annual|bill|auto|debit|upi|transfer|com|in)\b", " ", base)
+    base = re.sub(r"[^a-z]+", " ", base).strip()
+    tokens = base.split()
+    return tokens[0] if tokens else (category or "other").lower().strip()
 
 CATEGORY_COLORS = {
     "Housing": "#0B162C",
@@ -30,6 +40,13 @@ ESTIMATE_KEY_TO_CATEGORY = {
     "healthcare": "Healthcare",
     "other": "Other",
 }
+
+
+CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+
+
+def _sym(currency: str | None) -> str:
+    return CURRENCY_SYMBOLS.get((currency or "INR").upper(), "₹")
 
 
 def _parse_json(val, default):
@@ -113,6 +130,7 @@ async def compute_financial_snapshot(
     recurring_txns: list[dict] = []
     recent_txns: list[dict] = []
 
+    recurring_seen: set[str] = set()
     for r in txn_rows:
         amt = float(r["amount"])
         item = {
@@ -135,7 +153,10 @@ async def compute_financial_snapshot(
             actual_expenses += amt
             actual_by_cat[r["category"]] = round(actual_by_cat.get(r["category"], 0.0) + amt, 2)
             if r["is_recurring"] or r["category"] == "Subscriptions":
-                recurring_txns.append(item)
+                m_key = f"{r['category'].lower()}|{_merchant_key(r['description'], r['category'])}"
+                if m_key not in recurring_seen:
+                    recurring_seen.add(m_key)
+                    recurring_txns.append(item)
 
     actual_income = round(actual_income, 2)
     actual_expenses = round(actual_expenses, 2)
@@ -220,6 +241,8 @@ async def compute_financial_snapshot(
                 over_budget_cats.append(entry)
 
     # 6. Data-Driven Personalised Financial Insights (Zero Hallucinations)
+    user_currency = user_row["currency"] if user_row else "INR"
+    sym = _sym(user_currency)
     insights = []
     nemo_mood = "idle"
 
@@ -231,7 +254,7 @@ async def compute_financial_snapshot(
                 "id": "overspend_alert",
                 "type": "warning",
                 "title": "Spending exceeds monthly income",
-                "body": f"Your {expense_basis} expenses are ₹{deficit:,.0f} higher than your {income_basis} income this month. Review discretionary categories right away.",
+                "body": f"Your {expense_basis} expenses are {sym}{deficit:,.0f} higher than your {income_basis} income this month. Review discretionary categories right away.",
             }
         )
     elif available_balance > 0 and effective_income > 0:
@@ -241,8 +264,8 @@ async def compute_financial_snapshot(
             {
                 "id": "surplus_insight",
                 "type": "positive",
-                "title": f"₹{available_balance:,.0f} remaining this month",
-                "body": f"You are keeping about {save_rate}% of your paycheck unspent. Moving ₹{round(available_balance * 0.4):,.0f} into a savings goal keeps it safe.",
+                "title": f"{sym}{available_balance:,.0f} remaining this month",
+                "body": f"You are keeping about {save_rate}% of your paycheck unspent. Moving {sym}{round(available_balance * 0.4):,.0f} into a savings goal keeps it safe.",
             }
         )
 
@@ -253,7 +276,7 @@ async def compute_financial_snapshot(
                 "id": "top_category",
                 "type": "info",
                 "title": f"{top['category']} is your #1 expense",
-                "body": f"It accounts for {top['percentage']}% (₹{top['amount']:,.0f}) of your {expense_basis} spending this month.",
+                "body": f"It accounts for {top['percentage']}% ({sym}{top['amount']:,.0f}) of your {expense_basis} spending this month.",
             }
         )
 
@@ -266,7 +289,7 @@ async def compute_financial_snapshot(
                 "id": f"budget_{worst['category']}",
                 "type": "warning",
                 "title": f"{worst['category']} budget alert",
-                "body": f"You have {verb} your ₹{worst['monthly_limit']:,.0f} {worst['category']} limit.",
+                "body": f"You have {verb} your {sym}{worst['monthly_limit']:,.0f} {worst['category']} limit.",
             }
         )
     elif recurring_txns:
@@ -276,7 +299,7 @@ async def compute_financial_snapshot(
                 "id": "subscriptions_check",
                 "type": "info",
                 "title": f"{len(recurring_txns)} recurring payments detected",
-                "body": f"Recurring charges and subscriptions total ₹{rec_total:,.0f} this month. Ask Nemo to audit which ones you still use.",
+                "body": f"Recurring charges and subscriptions total {sym}{rec_total:,.0f} this month. Ask Nemo to audit which ones you still use.",
             }
         )
 

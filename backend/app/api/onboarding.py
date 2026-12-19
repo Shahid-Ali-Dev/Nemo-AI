@@ -6,7 +6,10 @@ from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
 from app.services.llm_service import extract_onboarding_step
-from app.services.voice_service import synthesize_speech_base64, transcribe_audio
+from app.services.voice_service import DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
+
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+ALLOWED_VOICES = {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"}
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
@@ -47,11 +50,14 @@ async def onboarding_voice_step(
     step_index: int = Form(...),
     current_draft: str = Form("{}"),
     transcript_override: str | None = Form(None),
+    voice: str | None = Form(None),
     audio: UploadFile | None = File(None),
 ):
     transcript = (transcript_override or "").strip()
     if not transcript and audio is not None:
         audio_bytes = await audio.read()
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="Audio file exceeds the 10 MB limit.")
         transcript = await transcribe_audio(audio_bytes, audio.filename or "step.m4a")
 
     if not transcript:
@@ -62,8 +68,9 @@ async def onboarding_voice_step(
     except json.JSONDecodeError:
         draft_dict = {}
 
+    selected_voice = voice if voice in ALLOWED_VOICES else DEFAULT_VOICE
     ai_result = await extract_onboarding_step(step_index, transcript, draft_dict)
-    audio_b64 = await synthesize_speech_base64(ai_result["nemo_reply"])
+    audio_b64 = await synthesize_speech_base64(ai_result["nemo_reply"], voice=selected_voice)
 
     return {
         "transcript": transcript,
@@ -150,17 +157,31 @@ async def save_onboarding(
                 statement_uploaded,
             )
 
-            # Insert reviewed actual bank statement transactions
+            # Insert reviewed actual bank statement transactions (dedupe so prior months are preserved)
             if statement_uploaded:
-                await conn.execute(
-                    "DELETE FROM transactions WHERE user_id = $1 AND source = 'statement'",
+                existing_rows = await conn.fetch(
+                    """
+                    SELECT txn_date, amount, description
+                    FROM transactions
+                    WHERE user_id = $1
+                    """,
                     user_id,
                 )
+                existing_sigs = {
+                    (r["txn_date"].isoformat(), round(float(r["amount"])), (r["description"] or "").lower().strip())
+                    for r in existing_rows
+                }
                 for txn in payload.statement_transactions:
                     try:
                         parsed_date = date.fromisoformat(txn.txn_date[:10])
                     except ValueError:
                         parsed_date = date.today()
+                    clean_amt = round(abs(txn.amount), 2)
+                    clean_desc = (txn.description or "").strip()[:120]
+                    sig = (parsed_date.isoformat(), round(clean_amt), clean_desc.lower())
+                    if sig in existing_sigs:
+                        continue
+                    existing_sigs.add(sig)
                     await conn.execute(
                         """
                         INSERT INTO transactions
@@ -169,9 +190,9 @@ async def save_onboarding(
                         """,
                         user_id,
                         "income" if txn.type == "income" else "expense",
-                        abs(txn.amount),
+                        clean_amt,
                         txn.category,
-                        txn.description,
+                        clean_desc,
                         parsed_date,
                         txn.is_recurring,
                     )

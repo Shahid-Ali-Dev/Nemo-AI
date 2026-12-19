@@ -21,6 +21,7 @@ import {
   EyeOff,
   FileText,
   Info,
+  Lock,
   LogOut,
   Mic,
   Moon,
@@ -35,6 +36,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { apiRequest } from '../../src/services/api';
+import { getStoredAppPin, setStoredAppPin } from '../../src/components/AppLockGate';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
@@ -86,7 +88,27 @@ export default function SettingsScreen() {
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'clear_chats' | 'delete_account' | null>(null);
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinDraft, setPinDraft] = useState('');
+  const [fxRates, setFxRates] = useState<Record<string, number> | null>(null);
+
+  useEffect(() => {
+    getStoredAppPin().then((p) => setPinEnabled(Boolean(p))).catch(() => {});
+  }, []);
+  const [fxSource, setFxSource] = useState<string>('');
+  const [pendingCurrency, setPendingCurrency] = useState<{ code: string; rate: number | null } | null>(null);
   const [toast, setToast] = useState('');
+
+  useEffect(() => {
+    if (!currencyOpen) return;
+    apiRequest<{ rates: Record<string, number>; source?: string }>(`/api/finance/fx-rates?base=${currency}`)
+      .then((res) => {
+        setFxRates(res.rates || null);
+        setFxSource(res.source || '');
+      })
+      .catch(() => {});
+  }, [currencyOpen, currency]);
 
   useEffect(() => {
     if (user) {
@@ -110,23 +132,33 @@ export default function SettingsScreen() {
     }, [fetchPrefs, user])
   );
 
-  const saveProfile = async (nextName?: string, nextCurr?: string) => {
+  const saveProfile = async (
+    nextName?: string,
+    nextCurr?: string,
+    convertOpts?: { convert_amounts: boolean; fx_rate: number | null }
+  ) => {
     const cleanName = (nextName ?? fullName).trim();
     const cleanCurr = nextCurr ?? currency;
     if (!cleanName) return;
     try {
-      const res = await apiRequest<{ user: any }>('/api/settings/profile', {
+      const res = await apiRequest<{ user: any; converted?: boolean }>('/api/settings/profile', {
         method: 'PUT',
-        body: JSON.stringify({ full_name: cleanName, currency: cleanCurr }),
+        body: JSON.stringify({
+          full_name: cleanName,
+          currency: cleanCurr,
+          convert_amounts: Boolean(convertOpts?.convert_amounts),
+          fx_rate: convertOpts?.convert_amounts ? convertOpts.fx_rate : null,
+        }),
       });
       setUser(res.user);
       setCurrency(cleanCurr);
       setFullName(cleanName);
       fetchDashboard();
+      setPendingCurrency(null);
       setEditProfileOpen(false);
       setCurrencyOpen(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      showToast('Saved changes.');
+      showToast(res.converted ? `Converted all amounts to ${cleanCurr}.` : 'Saved changes.');
     } catch (err: any) {
       showToast(err.message || 'Could not update profile.');
     }
@@ -149,7 +181,33 @@ export default function SettingsScreen() {
     }
   };
 
+  const saveAppPin = async () => {
+    const digits = pinDraft.replace(/\D/g, '').slice(0, 4);
+    if (digits.length !== 4) {
+      showToast('Enter exactly 4 digits for your PIN.');
+      return;
+    }
+    await setStoredAppPin(digits);
+    setPinEnabled(true);
+    setPinDraft('');
+    setPinModalOpen(false);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    showToast('App Lock PIN enabled.');
+  };
+
+  const toggleAppPin = async (val: boolean) => {
+    if (val) {
+      setPinDraft('');
+      setPinModalOpen(true);
+    } else {
+      await setStoredAppPin(null);
+      setPinEnabled(false);
+      showToast('App Lock PIN removed.');
+    }
+  };
+
   const handleLogout = async () => {
+    await setStoredAppPin(null);
     await logout();
     router.replace('/');
   };
@@ -453,6 +511,24 @@ export default function SettingsScreen() {
             </View>
           </View>
 
+          <View style={[styles.row, { borderTopColor: colors.surfaceMuted }]}>
+            <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
+              <Lock size={16} color={colors.indigo} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>App Lock (4-Digit PIN)</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {pinEnabled ? 'Locks when app goes to background' : 'Protect balances on launch'}
+              </Text>
+            </View>
+            <Switch
+              value={pinEnabled}
+              onValueChange={toggleAppPin}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
             onPress={() => setPrivacyOpen(true)}
@@ -566,26 +642,136 @@ export default function SettingsScreen() {
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
-            {CURRENCIES.map((c) => {
-              const active = currency === c.code;
-              return (
+            {pendingCurrency ? (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
+                  Switch from <Text style={{ fontWeight: '800', color: colors.heroDark }}>{currency}</Text> to{' '}
+                  <Text style={{ fontWeight: '800', color: colors.heroDark }}>{pendingCurrency.code}</Text>
+                  {pendingCurrency.rate
+                    ? ` (1 ${currency} ≈ ${pendingCurrency.rate >= 10 ? pendingCurrency.rate.toFixed(2) : pendingCurrency.rate.toFixed(4)} ${pendingCurrency.code}).`
+                    : '.'}
+                </Text>
+                {pendingCurrency.rate ? (
+                  <Pressable
+                    style={[styles.saveBtn, { backgroundColor: colors.primary }]}
+                    onPress={() =>
+                      saveProfile(undefined, pendingCurrency.code, {
+                        convert_amounts: true,
+                        fx_rate: pendingCurrency.rate,
+                      })
+                    }
+                  >
+                    <Text style={[styles.saveBtnText, { color: colors.onPrimary }]}>
+                      Convert all amounts (Recommended)
+                    </Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
-                  key={c.code}
                   style={[
                     styles.currOption,
-                    { backgroundColor: active ? colors.primarySoft : colors.bg, borderColor: active ? colors.primary : colors.border },
+                    { justifyContent: 'center', backgroundColor: colors.bg, borderColor: colors.border },
                   ]}
-                  onPress={() => saveProfile(undefined, c.code)}
+                  onPress={() =>
+                    saveProfile(undefined, pendingCurrency.code, { convert_amounts: false, fx_rate: null })
+                  }
                 >
-                  <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
-                    {c.label}
-                  </Text>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: active ? colors.primaryDark : colors.textMuted }}>
-                    {c.code}
-                  </Text>
+                  <Text style={[styles.rowTitle, { color: colors.textSecondary }]}>Change symbol only</Text>
                 </Pressable>
-              );
-            })}
+                <Pressable onPress={() => setPendingCurrency(null)} style={{ alignItems: 'center', paddingVertical: 4 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.textMuted }}>Back</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <>
+                {CURRENCIES.map((c) => {
+                  const active = currency === c.code;
+                  const rate = fxRates && c.code !== currency ? fxRates[c.code] : null;
+                  return (
+                    <Pressable
+                      key={c.code}
+                      style={[
+                        styles.currOption,
+                        { backgroundColor: active ? colors.primarySoft : colors.bg, borderColor: active ? colors.primary : colors.border },
+                      ]}
+                      onPress={() => {
+                        if (c.code === currency) {
+                          setCurrencyOpen(false);
+                        } else {
+                          setPendingCurrency({ code: c.code, rate });
+                        }
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
+                          {c.label}
+                        </Text>
+                        {rate ? (
+                          <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 1 }}>
+                            1 {currency} ≈ {rate >= 10 ? rate.toFixed(2) : rate.toFixed(4)} {c.code}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: active ? colors.primaryDark : colors.textMuted }}>
+                        {c.code}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {fxRates ? (
+                  <Text style={{ fontSize: 10.5, color: colors.textMuted, textAlign: 'center', marginTop: 2 }}>
+                    Rates via {fxSource === 'frankfurter' ? 'Frankfurter live FX' : 'offline estimate'}
+                  </Text>
+                ) : null}
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Set 4-Digit App Lock PIN Modal */}
+      <Modal
+        visible={pinModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPinModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <View style={styles.dialogHead}>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Set 4-Digit PIN</Text>
+              <Pressable onPress={() => setPinModalOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
+              Stored securely on this device. You'll enter it whenever Nemo reopens from the background.
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.bg,
+                  borderColor: colors.border,
+                  color: colors.heroDark,
+                  textAlign: 'center',
+                  fontSize: 22,
+                  letterSpacing: 10,
+                  fontWeight: '800',
+                },
+              ]}
+              keyboardType="numeric"
+              secureTextEntry
+              maxLength={4}
+              placeholder="••••"
+              placeholderTextColor={colors.textMuted}
+              value={pinDraft}
+              onChangeText={(v) => setPinDraft(v.replace(/\D/g, '').slice(0, 4))}
+              onSubmitEditing={saveAppPin}
+              autoFocus
+            />
+            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={saveAppPin}>
+              <Text style={[styles.saveBtnText, { color: colors.onPrimary }]}>Enable PIN Lock</Text>
+            </Pressable>
           </View>
         </View>
       </Modal>

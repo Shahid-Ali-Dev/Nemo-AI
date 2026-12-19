@@ -208,7 +208,6 @@ export function NemoTabBar({
               >
                 {title}
               </Text>
-              <View style={[styles.activeDot, isFocused && { backgroundColor: colors.primary }]} />
             </Pressable>
           );
         })}
@@ -261,12 +260,6 @@ const styles = StyleSheet.create({
   },
   labelActive: {
     fontWeight: '800',
-  },
-  activeDot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'transparent',
   },
   centerSlot: {
     flex: 1.08,

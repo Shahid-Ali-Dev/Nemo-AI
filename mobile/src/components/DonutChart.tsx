@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { BreakdownSlice } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
-import { Colors, Radius } from '../theme/tokens';
+import { Radius } from '../theme/tokens';
 import { formatCurrency } from '../utils/format';
 
 export function BasisBadge({
@@ -14,17 +14,18 @@ export function BasisBadge({
   basis: 'actual' | 'estimated' | 'calculated';
   dark?: boolean;
 }) {
+  const { colors } = useTheme();
   const palette = dark
     ? basis === 'actual'
-      ? { bg: 'rgba(16,185,129,0.2)', fg: '#34D399', label: 'ACTUAL' }
+      ? { bg: 'rgba(52,211,153,0.18)', fg: '#6EE7B7', label: 'LIVE' }
       : basis === 'calculated'
-      ? { bg: 'rgba(14,165,164,0.24)', fg: '#5EEAD4', label: 'CALC' }
-      : { bg: 'rgba(245,158,11,0.22)', fg: '#FBBF24', label: 'EST' }
+      ? { bg: 'rgba(94,234,212,0.18)', fg: '#7EF9E8', label: 'MIXED' }
+      : { bg: 'rgba(251,191,36,0.2)', fg: '#FCD34D', label: 'EST' }
     : basis === 'actual'
-    ? { bg: Colors.successSoft, fg: Colors.success, label: 'ACTUAL' }
+    ? { bg: colors.successSoft, fg: colors.success, label: 'ACTUAL' }
     : basis === 'calculated'
-    ? { bg: Colors.primarySoft, fg: Colors.primary, label: 'CALCULATED' }
-    : { bg: Colors.warningSoft, fg: Colors.warning, label: 'ESTIMATED' };
+    ? { bg: colors.primarySoft, fg: colors.primaryDark, label: 'MIXED' }
+    : { bg: colors.warningSoft, fg: colors.warning, label: 'EST' };
 
   return (
     <View style={[styles.badge, { backgroundColor: palette.bg }]}>
@@ -159,9 +160,9 @@ const styles = StyleSheet.create({
   badgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
   wrap: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   centerLabel: { position: 'absolute', alignItems: 'center', width: 98 },
-  centerTitle: { fontSize: 10, color: Colors.textSecondary, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
-  centerAmount: { fontSize: 17, fontWeight: '800', color: Colors.text, fontVariant: ['tabular-nums'], marginTop: 2 },
-  centerHint: { fontSize: 10, color: Colors.textMuted, marginTop: 2, fontWeight: '600' },
+  centerTitle: { fontSize: 10, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 },
+  centerAmount: { fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
+  centerHint: { fontSize: 10, marginTop: 2, fontWeight: '600' },
   pctPill: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: Radius.full, marginTop: 3 },
   centerPct: { fontSize: 10, fontWeight: '800' },
   legend: { flex: 1, gap: 6 },
@@ -173,9 +174,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     borderRadius: 10,
   },
-  legendRowActive: { backgroundColor: Colors.surfaceMuted },
   dot: { width: 9, height: 9, borderRadius: 4.5 },
-  legendCat: { fontSize: 12, fontWeight: '600', color: Colors.text },
-  legendAmt: { fontSize: 11, fontWeight: '600', color: Colors.textMuted, fontVariant: ['tabular-nums'] },
-  legendPct: { fontSize: 12, fontWeight: '800', color: Colors.textSecondary, fontVariant: ['tabular-nums'], width: 32, textAlign: 'right' },
+  legendCat: { fontSize: 12, fontWeight: '600' },
+  legendAmt: { fontSize: 11, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  legendPct: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'], width: 32, textAlign: 'right' },
 });

@@ -8,10 +8,11 @@ import Animated, {
   withDelay,
   withTiming,
 } from 'react-native-reanimated';
-import { Sparkles } from 'lucide-react-native';
+import { Trophy } from 'lucide-react-native';
 import { NemoMascot } from './NemoMascot';
 import { playFeedback } from '../services/feedback';
-import { Colors, Radius, Spacing } from '../theme/tokens';
+import { useTheme } from '../theme/useTheme';
+import { Radius, Spacing } from '../theme/tokens';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -80,6 +81,8 @@ interface Props {
 }
 
 export function GoalCelebrationModal({ visible, message, onClose }: Props) {
+  const { colors, isDark } = useTheme();
+
   useEffect(() => {
     if (visible) {
       playFeedback('celebrate');
@@ -88,23 +91,23 @@ export function GoalCelebrationModal({ visible, message, onClose }: Props) {
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={[styles.backdrop, { backgroundColor: colors.backdropStrong }]}>
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           {visible
             ? Array.from({ length: 24 }).map((_, i) => <ConfettiPiece key={i} index={i} />)
             : null}
         </View>
 
-        <View style={styles.card}>
-          <View style={styles.badge}>
-            <Sparkles size={13} color={Colors.success} />
-            <Text style={styles.badgeText}>MILESTONE ACHIEVED</Text>
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.badge, { backgroundColor: colors.successSoft }]}>
+            <Trophy size={13} color={colors.success} />
+            <Text style={[styles.badgeText, { color: colors.success }]}>MILESTONE ACHIEVED</Text>
           </View>
-          <NemoMascot mood="happy" size={148} showPulse showShadow showEffects interactive />
-          <Text style={styles.title}>You did it!</Text>
-          <Text style={styles.body}>{message}</Text>
-          <Pressable style={styles.btn} onPress={onClose}>
-            <Text style={styles.btnText}>Keep Going!</Text>
+          <NemoMascot mood="happy" size={148} showPulse showShadow showEffects darkSurface={isDark} interactive />
+          <Text style={[styles.title, { color: colors.heroDark }]}>You did it!</Text>
+          <Text style={[styles.body, { color: colors.textSecondary }]}>{message}</Text>
+          <Pressable style={[styles.btn, { backgroundColor: colors.primary }]} onPress={onClose}>
+            <Text style={[styles.btnText, { color: colors.onPrimary }]}>Keep Going!</Text>
           </Pressable>
         </View>
       </View>
@@ -115,7 +118,6 @@ export function GoalCelebrationModal({ visible, message, onClose }: Props) {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(8,18,36,0.68)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: Spacing.lg,
@@ -123,31 +125,29 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 340,
-    backgroundColor: '#FFFFFF',
     borderRadius: 28,
     padding: 26,
     alignItems: 'center',
     gap: 10,
+    borderWidth: 1,
   },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: Colors.successSoft,
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: Radius.full,
   },
-  badgeText: { fontSize: 10.5, fontWeight: '800', color: Colors.success, letterSpacing: 0.7 },
-  title: { fontSize: 26, fontWeight: '800', color: Colors.heroDark, marginTop: 4 },
-  body: { fontSize: 14, lineHeight: 20, color: Colors.textSecondary, textAlign: 'center' },
+  badgeText: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.7 },
+  title: { fontSize: 26, fontWeight: '800', marginTop: 4 },
+  body: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
   btn: {
     marginTop: 10,
     width: '100%',
-    backgroundColor: Colors.primary,
     paddingVertical: 15,
     borderRadius: Radius.full,
     alignItems: 'center',
   },
-  btnText: { color: '#FFF', fontSize: 15, fontWeight: '800' },
+  btnText: { fontSize: 15, fontWeight: '800' },
 });

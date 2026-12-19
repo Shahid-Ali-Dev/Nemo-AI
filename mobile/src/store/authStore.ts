@@ -1,6 +1,7 @@
 // mobile/src/store/authStore.ts
 import { create } from 'zustand';
 import { apiRequest, getStoredToken, setStoredToken } from '../services/api';
+import { useFinanceStore } from './financeStore';
 
 export interface User {
   id: string;
@@ -17,6 +18,7 @@ interface AuthState {
   pendingOnboarding: Record<string, unknown> | null;
   hydrate: () => Promise<void>;
   login: (email: string, password: string) => Promise<User>;
+  loginWithGoogle: (tokens: { id_token?: string; access_token?: string }) => Promise<User>;
   register: (fullName: string, email: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
   setPendingOnboarding: (draft: Record<string, unknown> | null) => void;
@@ -60,6 +62,16 @@ export const useAuthStore = create<AuthState>((set) => ({
     return res.user;
   },
 
+  loginWithGoogle: async (tokens) => {
+    const res = await apiRequest<{ access_token: string; user: User }>('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify(tokens),
+    });
+    await setStoredToken(res.access_token);
+    set({ user: res.user });
+    return res.user;
+  },
+
   register: async (fullName, email, password) => {
     const res = await apiRequest<{ access_token: string; user: User }>('/api/auth/register', {
       method: 'POST',
@@ -72,6 +84,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: async () => {
     await setStoredToken(null);
+    useFinanceStore.getState().reset();
     set({ user: null, pendingOnboarding: null });
   },
 

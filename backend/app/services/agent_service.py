@@ -151,6 +151,68 @@ NEMO_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_transaction",
+            "description": "Delete a previously logged transaction when the user explicitly asks to remove or cancel an entry (e.g., 'delete that 350 coffee').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "transaction_id": {"type": "string", "description": "Optional exact UUID if known"},
+                    "description_match": {"type": "string", "description": "Merchant or keyword to match the most recent transaction"},
+                    "amount_match": {"type": "number", "description": "Optional approximate amount to disambiguate"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_spending_comparison",
+            "description": "Compare the user's actual spending this month against last month (overall or for a specific category).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "description": "Optional category name like 'Food & Dining' or omit for overall comparison"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forecast_goal_date",
+            "description": "Deterministically forecast when a savings goal will be reached based on current savings pace or a custom monthly contribution.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "goal_name": {"type": "string", "description": "Name of an existing savings goal"},
+                    "monthly_contribution": {"type": "number", "description": "Optional monthly amount user plans to add"},
+                },
+                "required": ["goal_name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_reminder",
+            "description": "Create a helpful local finance reminder (daily, weekly, or monthly) that the user can activate in-app.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short reminder title"},
+                    "body": {"type": "string", "description": "Helpful 1-line body text"},
+                    "cadence": {"type": "string", "enum": ["daily", "weekly", "monthly"]},
+                    "hour": {"type": "integer", "description": "Hour in 24h format (0-23)"},
+                    "minute": {"type": "integer", "description": "Minute (0-59)"},
+                    "route": {"type": "string", "description": "Deep-link route like '/(tabs)/budgets', '/(tabs)/money', or '/subscriptions'"},
+                },
+                "required": ["title", "cadence"],
+            },
+        },
+    },
 ]
 
 
@@ -206,12 +268,20 @@ async def _execute_tool(
     if tool_name == "update_category_budget":
         category = str(args.get("category") or "overall").strip()
         limit_amt = round(max(float(args.get("monthly_limit", 0)), 0.0), 2)
-        await conn.execute(
+        prev_row = await conn.fetchrow(
+            "SELECT id, monthly_limit FROM budgets WHERE user_id = $1 AND category = $2 AND month_key = $3",
+            user_id,
+            category,
+            month_key,
+        )
+        prev_limit = float(prev_row["monthly_limit"]) if prev_row else None
+        row = await conn.fetchrow(
             """
             INSERT INTO budgets (user_id, category, monthly_limit, month_key)
             VALUES ($1, $2, $3, $4)
             ON CONFLICT (user_id, category, month_key)
             DO UPDATE SET monthly_limit = EXCLUDED.monthly_limit
+            RETURNING id
             """,
             user_id,
             category,
@@ -224,6 +294,14 @@ async def _execute_tool(
             "status": "success",
             "title": f"Updated {label}",
             "subtitle": f"New monthly limit: {sym}{limit_amt:,.0f} ({month_key})",
+            "entity_id": str(row["id"]),
+            "undo_meta": {
+                "kind": "budget",
+                "id": str(row["id"]),
+                "category": category,
+                "month_key": month_key,
+                "prev_limit": prev_limit,
+            },
         }
         return {"ok": True, **card}, card
 
@@ -235,13 +313,15 @@ async def _execute_tool(
             name,
         )
         if existing:
-            new_target = float(args["target_amount"]) if args.get("target_amount") else float(existing["target_amount"])
+            prev_target = float(existing["target_amount"])
+            prev_curr = float(existing["current_amount"])
+            new_target = float(args["target_amount"]) if args.get("target_amount") else prev_target
             if args.get("add_amount") is not None:
-                new_curr = max(0.0, float(existing["current_amount"]) + float(args["add_amount"]))
+                new_curr = max(0.0, prev_curr + float(args["add_amount"]))
             elif args.get("current_amount") is not None:
                 new_curr = max(0.0, float(args["current_amount"]))
             else:
-                new_curr = float(existing["current_amount"])
+                new_curr = prev_curr
 
             await conn.execute(
                 "UPDATE savings_goals SET target_amount = $3, current_amount = $4 WHERE id = $1 AND user_id = $2",
@@ -255,12 +335,20 @@ async def _execute_tool(
                 "status": "success",
                 "title": f"Updated Goal: {existing['name']}",
                 "subtitle": f"{sym}{new_curr:,.0f} / {sym}{new_target:,.0f} saved",
+                "entity_id": str(existing["id"]),
+                "undo_meta": {
+                    "kind": "goal",
+                    "id": str(existing["id"]),
+                    "existed": True,
+                    "prev_target": prev_target,
+                    "prev_current": prev_curr,
+                },
             }
         else:
             target = float(args.get("target_amount") or 50000)
             curr = float(args.get("current_amount") or args.get("add_amount") or 0)
-            await conn.execute(
-                "INSERT INTO savings_goals (user_id, name, target_amount, current_amount) VALUES ($1, $2, $3, $4)",
+            row = await conn.fetchrow(
+                "INSERT INTO savings_goals (user_id, name, target_amount, current_amount) VALUES ($1, $2, $3, $4) RETURNING id",
                 user_id,
                 name,
                 target,
@@ -271,6 +359,12 @@ async def _execute_tool(
                 "status": "success",
                 "title": f"Created Goal: {name}",
                 "subtitle": f"Target {sym}{target:,.0f} · Starting at {sym}{curr:,.0f}",
+                "entity_id": str(row["id"]),
+                "undo_meta": {
+                    "kind": "goal",
+                    "id": str(row["id"]),
+                    "existed": False,
+                },
             }
         return {"ok": True, **card}, card
 
@@ -279,6 +373,9 @@ async def _execute_tool(
         if field not in ALLOWED_PROFILE_FIELDS:
             raise ValueError(f"Unsupported profile field: {field}")
         col = ALLOWED_PROFILE_FIELDS[field]
+        prev_val = await conn.fetchval(
+            f"SELECT {col} FROM financial_profiles WHERE user_id = $1", user_id
+        )
         raw_val = args.get("value")
         is_numeric = col in (
             "monthly_income",
@@ -300,6 +397,11 @@ async def _execute_tool(
             "status": "success",
             "title": f"Profile Updated: {field.replace('_', ' ').title()}",
             "subtitle": f"Set to {display_val}",
+            "undo_meta": {
+                "kind": "profile",
+                "field": col,
+                "prev_value": float(prev_val) if (is_numeric and prev_val is not None) else (str(prev_val) if prev_val is not None else None),
+            },
         }
         return {"ok": True, **card}, card
 
@@ -341,6 +443,209 @@ async def _execute_tool(
             "remaining_after_purchase": after_purchase,
             "verdict": verdict,
         }, card
+
+    if tool_name == "delete_transaction":
+        txn_id = (args.get("transaction_id") or "").strip()
+        desc_match = (args.get("description_match") or "").strip()
+        amt_match = args.get("amount_match")
+        row = None
+
+        if txn_id:
+            try:
+                row = await conn.fetchrow(
+                    "SELECT * FROM transactions WHERE id = $1 AND user_id = $2", txn_id, user_id
+                )
+            except Exception:
+                row = None
+        if row is None and desc_match:
+            if amt_match is not None:
+                row = await conn.fetchrow(
+                    """
+                    SELECT * FROM transactions
+                    WHERE user_id = $1 AND (LOWER(description) LIKE $2 OR LOWER(category) LIKE $2)
+                    ORDER BY ABS(amount - $3) ASC, created_at DESC
+                    LIMIT 1
+                    """,
+                    user_id,
+                    f"%{desc_match.lower()}%",
+                    abs(float(amt_match)),
+                )
+            else:
+                row = await conn.fetchrow(
+                    """
+                    SELECT * FROM transactions
+                    WHERE user_id = $1 AND (LOWER(description) LIKE $2 OR LOWER(category) LIKE $2)
+                    ORDER BY txn_date DESC, created_at DESC
+                    LIMIT 1
+                    """,
+                    user_id,
+                    f"%{desc_match.lower()}%",
+                )
+        if row is None:
+            return {"ok": False, "error": "No matching transaction found to delete."}, {
+                "tool": tool_name,
+                "status": "warning",
+                "title": "Transaction Not Found",
+                "subtitle": desc_match or txn_id or "Specify a merchant or amount",
+            }
+
+        await conn.execute("DELETE FROM transactions WHERE id = $1 AND user_id = $2", row["id"], user_id)
+        amt = float(row["amount"])
+        card = {
+            "tool": tool_name,
+            "status": "success",
+            "title": f"Deleted: {row['description'] or row['category']} ({sym}{amt:,.0f})",
+            "subtitle": f"{row['type'].title()} · {row['txn_date'].isoformat()}",
+            "entity_id": str(row["id"]),
+            "undo_meta": {
+                "kind": "restore_transaction",
+                "type": row["type"],
+                "amount": amt,
+                "category": row["category"],
+                "description": row["description"],
+                "txn_date": row["txn_date"].isoformat(),
+                "source": row["source"],
+                "is_recurring": bool(row["is_recurring"]),
+            },
+        }
+        return {"ok": True, "deleted_id": str(row["id"]), **card}, card
+
+    if tool_name == "get_spending_comparison":
+        category = (args.get("category") or "").strip()
+        today = date.today()
+        prev_y = today.year - 1 if today.month == 1 else today.year
+        prev_m = 12 if today.month == 1 else today.month - 1
+        prev_mk = f"{prev_y:04d}-{prev_m:02d}"
+
+        if category and category.lower() != "all":
+            curr_val = await conn.fetchval(
+                """
+                SELECT COALESCE(SUM(amount), 0) FROM transactions
+                WHERE user_id = $1 AND type = 'expense' AND to_char(txn_date, 'YYYY-MM') = $2
+                  AND LOWER(category) = LOWER($3)
+                """,
+                user_id, month_key, category,
+            )
+            prev_val = await conn.fetchval(
+                """
+                SELECT COALESCE(SUM(amount), 0) FROM transactions
+                WHERE user_id = $1 AND type = 'expense' AND to_char(txn_date, 'YYYY-MM') = $2
+                  AND LOWER(category) = LOWER($3)
+                """,
+                user_id, prev_mk, category,
+            )
+            label = category
+        else:
+            curr_val = await conn.fetchval(
+                "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE user_id = $1 AND type = 'expense' AND to_char(txn_date, 'YYYY-MM') = $2",
+                user_id, month_key,
+            )
+            prev_val = await conn.fetchval(
+                "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE user_id = $1 AND type = 'expense' AND to_char(txn_date, 'YYYY-MM') = $2",
+                user_id, prev_mk,
+            )
+            label = "Total Spending"
+
+        c_amt = round(float(curr_val or 0), 2)
+        p_amt = round(float(prev_val or 0), 2)
+        diff = round(c_amt - p_amt, 2)
+        pct = round(((c_amt - p_amt) / p_amt) * 100, 1) if p_amt > 0 else None
+        direction = "up" if diff > 0 else ("down" if diff < 0 else "flat")
+        subtitle = (
+            f"{sym}{c_amt:,.0f} vs {sym}{p_amt:,.0f} ({direction} {abs(pct):.0f}%)"
+            if pct is not None
+            else f"{sym}{c_amt:,.0f} this month (no {prev_mk} actuals)"
+        )
+        card = {
+            "tool": tool_name,
+            "status": "warning" if (pct is not None and pct > 15) else "success",
+            "title": f"{label}: This vs Last Month",
+            "subtitle": subtitle,
+        }
+        return {
+            "category": label,
+            "current_month": month_key,
+            "previous_month": prev_mk,
+            "current_spent": c_amt,
+            "previous_spent": p_amt,
+            "delta": diff,
+            "delta_pct": pct,
+        }, card
+
+    if tool_name == "forecast_goal_date":
+        gname = str(args.get("goal_name") or "").strip()
+        row = await conn.fetchrow(
+            "SELECT id, name, target_amount, current_amount FROM savings_goals WHERE user_id = $1 AND LOWER(name) LIKE LOWER($2) ORDER BY created_at ASC LIMIT 1",
+            user_id,
+            f"%{gname}%",
+        )
+        if not row:
+            return {"ok": False, "error": f"No goal matching '{gname}' found."}, {
+                "tool": tool_name,
+                "status": "warning",
+                "title": "Goal Not Found",
+                "subtitle": f"Create '{gname}' first in Budgets → Goals",
+            }
+        target = float(row["target_amount"])
+        curr = float(row["current_amount"])
+        remaining = max(0.0, target - curr)
+        custom_monthly = args.get("monthly_contribution")
+        monthly_pace = (
+            float(custom_monthly)
+            if (custom_monthly is not None and float(custom_monthly) > 0)
+            else max(float(snapshot["summary"]["available_balance"]) * 0.4, 0.0)
+        )
+        if remaining <= 0:
+            eta_label = "Already reached!"
+            months_needed = 0
+        elif monthly_pace <= 0:
+            eta_label = "Add income or a monthly saving plan to forecast"
+            months_needed = None
+        else:
+            import math
+            months_needed = max(1, math.ceil(remaining / monthly_pace))
+            target_y = date.today().year + ((date.today().month - 1 + months_needed) // 12)
+            target_m = ((date.today().month - 1 + months_needed) % 12) + 1
+            eta_label = f"{date(target_y, target_m, 1).strftime('%b %Y')} (~{months_needed} mo at {sym}{monthly_pace:,.0f}/mo)"
+
+        card = {
+            "tool": tool_name,
+            "status": "success",
+            "title": f"Goal ETA: {row['name']}",
+            "subtitle": eta_label,
+        }
+        return {
+            "goal_name": row["name"],
+            "remaining": remaining,
+            "monthly_pace": round(monthly_pace, 2),
+            "months_needed": months_needed,
+            "eta_label": eta_label,
+        }, card
+
+    if tool_name == "create_reminder":
+        title = str(args.get("title") or "Nemo Money Check-in").strip()[:80]
+        body = str(args.get("body") or "Tap to review your finances with Nemo.").strip()[:140]
+        cadence = args.get("cadence") if args.get("cadence") in ("daily", "weekly", "monthly") else "weekly"
+        hour = max(0, min(23, int(args.get("hour") if args.get("hour") is not None else 20)))
+        minute = max(0, min(59, int(args.get("minute") if args.get("minute") is not None else 0)))
+        route = str(args.get("route") or "/(tabs)/budgets")
+        if not route.startswith("/"):
+            route = "/(tabs)/budgets"
+        card = {
+            "tool": tool_name,
+            "status": "success",
+            "title": f"Reminder Ready: {title}",
+            "subtitle": f"{cadence.title()} at {hour:02d}:{minute:02d} · Tap Activate to schedule",
+            "reminder_payload": {
+                "title": title,
+                "body": body,
+                "cadence": cadence,
+                "hour": hour,
+                "minute": minute,
+                "route": route,
+            },
+        }
+        return {"ok": True, "ready_to_activate": True, **card}, card
 
     raise ValueError(f"Unknown tool: {tool_name}")
 
@@ -515,7 +820,7 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                     conn, user_id, tc.function.name, args, snapshot
                 )
                 tool_actions.append(ui_card)
-                if tc.function.name != "check_affordability":
+                if tc.function.name not in ("check_affordability", "get_spending_comparison", "forecast_goal_date", "create_reminder"):
                     did_mutate_finance = True
             except Exception as exc:
                 result_payload = {"ok": False, "error": str(exc)}

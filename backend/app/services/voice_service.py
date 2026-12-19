@@ -28,6 +28,8 @@ def _clean_phrase(text: str) -> str:
     s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
     s = re.sub(r"\*([^*]+)\*", r"\1", s)
     s = re.sub(r"__([^_]+)__", r"\1", s)
+    # Remove any orphaned asterisks/underscores left after stripping *(actual)* style tags
+    s = re.sub(r"\*+", "", s)
     s = re.sub(r"^\s{0,3}#{1,6}\s*", "", s)
     s = re.sub(r"^\s*>\s*", "", s)
     s = re.sub(r"^\s*[-*•]\s+", "", s)
@@ -137,8 +139,7 @@ async def transcribe_audio(audio_bytes: bytes, filename: str = "recording.m4a") 
         file=(filename, audio_bytes),
         model="whisper-large-v3-turbo",
         response_format="text",
-        language="en",
-        prompt="Personal finance onboarding: rupees, dollars, salary, rent, groceries, EMI, savings, subscriptions.",
+        prompt="Personal finance conversation in English or Hinglish: rupees, dollars, euros, pounds, salary, freelance, rent, groceries, Zomato, Swiggy, Uber, EMI, loan, savings, Netflix, Spotify, subscriptions, budget.",
     )
     return str(transcription).strip()
 

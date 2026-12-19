@@ -1,5 +1,5 @@
 // mobile/app/(tabs)/home.tsx
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -31,7 +31,7 @@ import {
   Plus,
   Repeat,
   ShieldAlert,
-  Sparkles,
+  ShieldCheck,
   Target,
   TrendingUp,
 } from 'lucide-react-native';
@@ -46,7 +46,7 @@ import { useFinanceStore } from '../../src/store/financeStore';
 import { buildAutomatedAlerts, useNotificationStore } from '../../src/store/notificationStore';
 import { useAppPrefsStore } from '../../src/store/themeStore';
 import { useTheme } from '../../src/theme/useTheme';
-import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { Radius, Shadow, Spacing, ThemeColors } from '../../src/theme/tokens';
 import {
   formatCurrency,
   formatMonthLabel,
@@ -67,12 +67,14 @@ const QUICK_PROMPTS = [
 export default function DashboardScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const hideBalancesDefault = useAppPrefsStore((s) => s.hideBalancesDefault);
-  const { dashboard, trends, loading, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
+  const { dashboard, trends, loading, syncing, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
     useFinanceStore();
   const { prefs, schedule, customReminders, readIds, fetchPrefs } = useNotificationStore();
   const [hideBalances, setHideBalances] = useState(hideBalancesDefault);
   const [affordOpen, setAffordOpen] = useState(false);
+  const [basisInfoOpen, setBasisInfoOpen] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -112,9 +114,118 @@ export default function DashboardScreen() {
     totalIncome > 0 ? Math.round(((totalIncome - totalExpenses) / totalIncome) * 100) : 0;
   const nowDate = new Date();
   const daysInCurrMonth = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate();
-  const daysLeft = trends?.days_left_in_month ?? Math.max(daysInCurrMonth - nowDate.getDate() + 1, 1);
+  const dayOfMonth = nowDate.getDate();
+  const monthElapsedPct = Math.min(Math.max(Math.round((dayOfMonth / Math.max(daysInCurrMonth, 1)) * 100), 4), 98);
+  const daysLeft = trends?.days_left_in_month ?? Math.max(daysInCurrMonth - dayOfMonth + 1, 1);
   const safePool = overall ? Math.min(balance, overall.remaining) : balance;
   const safeDailySpend = Math.max(0, safePool / Math.max(daysLeft, 1));
+
+  // 3-segment paycheck allocation (Fixed/Recurring · Variable Spend · Remaining)
+  const fixedSpendRaw = recurringTotal + (s?.monthly_debt_repayment && s.expense_basis === 'estimated' ? s.monthly_debt_repayment : 0);
+  const fixedSpend = Math.min(Math.max(fixedSpendRaw, 0), Math.max(totalExpenses, 0));
+  const variableSpend = Math.max(totalExpenses - fixedSpend, 0);
+  const allocDenom = Math.max(totalIncome, totalExpenses, 1);
+  const fixedPct = Math.round((fixedSpend / allocDenom) * 1000) / 10;
+  const variablePct = Math.round((variableSpend / allocDenom) * 1000) / 10;
+  const remainingPct = Math.max(0, Math.round((100 - fixedPct - variablePct) * 10) / 10);
+
+  // Projected month-end balance (based on variable spend pace + fixed bills already accounted for)
+  const projectedVariableTotal =
+    isCurrentMonth && dayOfMonth > 0 ? (variableSpend / Math.max(dayOfMonth, 1)) * daysInCurrMonth : variableSpend;
+  const projectedEndBalance = Math.round(totalIncome - fixedSpend - projectedVariableTotal);
+  const paceAhead = isCurrentMonth && totalIncome > 0 && spendRatio > monthElapsedPct + 12;
+
+  const expenseDeltaPct = trends?.expense_delta_pct ?? null;
+  const overBudgetCat = dashboard?.category_budgets?.find((b) => b.status === 'exceeded') || null;
+  const warningBudgetCat = dashboard?.category_budgets?.find((b) => b.status === 'warning') || null;
+  const hasActualTxns = (s?.actual_expenses || 0) > 0 || (s?.actual_income || 0) > 0;
+  const nextBillSoon = recurringList
+    .map((item) => {
+      const parsedDay = Number((item.txn_date || '').slice(8, 10)) || 1;
+      const today = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+      let candidate = new Date(today.getFullYear(), today.getMonth(), Math.min(parsedDay, daysInCurrMonth));
+      if (candidate < today) {
+        const daysNext = new Date(today.getFullYear(), today.getMonth() + 2, 0).getDate();
+        candidate = new Date(today.getFullYear(), today.getMonth() + 1, Math.min(parsedDay, daysNext));
+      }
+      const daysUntil = Math.round((candidate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      return { item, daysUntil };
+    })
+    .sort((a, b) => a.daysUntil - b.daysUntil)
+    .find((x) => x.daysUntil <= 3);
+
+  const fmt = (val: number, opts?: { showSign?: boolean; compact?: boolean }) =>
+    formatCurrency(val, currency, { masked: hideBalances, ...opts });
+
+  // Dynamic Next-Best-Action guidance (single calm card telling users what to do next)
+  const nextBestAction: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    cta: string;
+    tone: 'teal' | 'warning' | 'danger' | 'success';
+    onPress: () => void;
+  } | null = overBudgetCat
+    ? {
+        eyebrow: 'ACTION NEEDED',
+        title: `${overBudgetCat.category} is over budget`,
+        subtitle: `You've spent ${Math.round(overBudgetCat.percent_used)}% of your ${fmt(overBudgetCat.monthly_limit, { compact: true })} limit. Ask Nemo how to rebalance.`,
+        cta: 'Rebalance',
+        tone: 'danger',
+        onPress: () =>
+          askNemoPrompt(
+            `My ${overBudgetCat.category} budget is exceeded (${Math.round(overBudgetCat.percent_used)}% used). How can I rebalance my spending this month?`
+          ),
+      }
+    : !hasActualTxns
+    ? {
+        eyebrow: 'NEXT STEP',
+        title: 'Switch from estimates to live numbers',
+        subtitle: 'Scan a bank PDF or log one expense so Nemo tracks your real cashflow.',
+        cta: 'Scan PDF',
+        tone: 'teal',
+        onPress: () => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          router.push('/(onboarding)/statement');
+        },
+      }
+    : nextBillSoon
+    ? {
+        eyebrow: 'UPCOMING BILL',
+        title: `${nextBillSoon.item.description || nextBillSoon.item.category} due ${nextBillSoon.daysUntil === 0 ? 'today' : `in ${nextBillSoon.daysUntil}d`}`,
+        subtitle: `${fmt(nextBillSoon.item.amount)} recurring charge coming up. Review your active subscriptions.`,
+        cta: 'Review',
+        tone: 'warning',
+        onPress: () => router.push('/subscriptions' as any),
+      }
+    : warningBudgetCat
+    ? {
+        eyebrow: 'PACING ALERT',
+        title: `${warningBudgetCat.category} at ${Math.round(warningBudgetCat.percent_used)}%`,
+        subtitle: `${fmt(warningBudgetCat.remaining, { compact: true })} left for the rest of ${formatMonthLabel(selectedMonth, 'short')}.`,
+        cta: 'View',
+        tone: 'warning',
+        onPress: () => router.push('/(tabs)/budgets'),
+      }
+    : balance > 0 && totalIncome > 0 && dashboard?.savings_goals?.length
+    ? {
+        eyebrow: 'SMART MOVE',
+        title: `Put ${fmt(Math.round(balance * 0.25), { compact: true })} toward ${dashboard.savings_goals[0].name}`,
+        subtitle: `You're keeping ${Math.max(savingsRate, 0)}% unspent. Automating a transfer locks in your progress.`,
+        cta: 'Goals',
+        tone: 'success',
+        onPress: () => router.push('/(tabs)/budgets'),
+      }
+    : null;
+
+  const nbaPalette =
+    nextBestAction?.tone === 'danger'
+      ? { bg: colors.dangerSoft, border: isDark ? 'rgba(248,113,113,0.3)' : '#FECACA', fg: colors.danger, btnBg: colors.danger }
+      : nextBestAction?.tone === 'warning'
+      ? { bg: colors.warningSoft, border: isDark ? 'rgba(251,191,36,0.3)' : '#FDE68A', fg: colors.warning, btnBg: colors.warning }
+      : nextBestAction?.tone === 'success'
+      ? { bg: colors.successSoft, border: isDark ? 'rgba(52,211,153,0.3)' : '#A7F3D0', fg: colors.success, btnBg: colors.success }
+      : { bg: colors.primarySoft, border: colors.bannerTealBorder, fg: colors.primaryDark, btnBg: colors.primary };
 
   const nemoMood = dashboard?.nemo_mood || 'idle';
   const nemoStatusText =
@@ -136,8 +247,10 @@ export default function DashboardScreen() {
     router.push({ pathname: '/(tabs)/nemo', params: { prompt } } as any);
   };
 
-  const fmt = (val: number, opts?: { showSign?: boolean; compact?: boolean }) =>
-    formatCurrency(val, currency, { masked: hideBalances, ...opts });
+  const basisLabelText =
+    s?.balance_basis === 'actual'
+      ? 'Calculated from your live recorded income and expenses.'
+      : 'Blends your onboarding estimates with any recorded transactions. Log transactions or upload a PDF to switch to Live.';
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
@@ -221,39 +334,71 @@ export default function DashboardScreen() {
           </Pressable>
         </View>
 
+        {/* Subtle stale-while-revalidate sync pill when showing cached snapshot */}
+        {syncing && dashboard ? (
+          <View style={[styles.syncPill, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
+            <ActivityIndicator size={11} color={colors.primary} />
+            <Text style={[styles.syncText, { color: colors.primaryDark }]}>Updating latest figures…</Text>
+          </View>
+        ) : null}
+
         {/* Error Retry Banner */}
         {error ? (
           <Pressable style={styles.errorBanner} onPress={() => fetchDashboard()}>
-            <AlertTriangle size={16} color={Colors.danger} />
+            <AlertTriangle size={16} color={colors.danger} />
             <Text style={styles.errorText}>{error} Tap to retry.</Text>
           </Pressable>
         ) : null}
 
-        {/* Flagship Hero Balance Card (Ocean Teal -> Deep Sapphire gradient) */}
-        <View style={[styles.heroCard, { backgroundColor: isDark ? '#0B1C34' : '#0F4C5C' }]}>
-          <View style={StyleSheet.absoluteFill}>
+        {/* Flagship Aurora Hero Balance Card */}
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: isDark ? '#0B1A30' : '#0B2338',
+              borderColor: isDark ? 'rgba(94,234,212,0.22)' : 'rgba(255,255,255,0.08)',
+            },
+          ]}
+        >
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
             <Svg width="100%" height="100%">
               <Defs>
-                <LinearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#0B1C34' : '#0D626B'} />
-                  <Stop offset="100%" stopColor={isDark ? '#102D4B' : '#1A3E63'} />
+                <LinearGradient id="heroAuroraBg" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0%" stopColor={isDark ? '#091529' : '#0B2239'} />
+                  <Stop offset="55%" stopColor={isDark ? '#0D2940' : '#0E4352'} />
+                  <Stop offset="100%" stopColor={isDark ? '#0B2234' : '#10545B'} />
                 </LinearGradient>
-                <RadialGradient id="cardGlow" cx="92%" cy="8%" rx="55%" ry="60%">
-                  <Stop offset="0%" stopColor="#2DD4BF" stopOpacity={isDark ? '0.32' : '0.36'} />
-                  <Stop offset="100%" stopColor="#0F4C5C" stopOpacity="0" />
+                <RadialGradient id="heroMintGlow" cx="88%" cy="6%" rx="58%" ry="58%">
+                  <Stop offset="0%" stopColor="#2DD4BF" stopOpacity={isDark ? '0.26' : '0.32'} />
+                  <Stop offset="100%" stopColor="#0E4352" stopOpacity="0" />
+                </RadialGradient>
+                <RadialGradient id="heroIndigoGlow" cx="8%" cy="94%" rx="48%" ry="46%">
+                  <Stop offset="0%" stopColor="#6366F1" stopOpacity={isDark ? '0.22' : '0.18'} />
+                  <Stop offset="100%" stopColor="#0B2239" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Rect width="100%" height="100%" rx="26" fill="url(#cardBg)" />
-              <Rect width="100%" height="100%" rx="26" fill="url(#cardGlow)" />
-              <Circle cx="94%" cy="18%" r="72" stroke="rgba(153,246,228,0.16)" strokeWidth="1" fill="none" />
+              <Rect width="100%" height="100%" rx="26" fill="url(#heroAuroraBg)" />
+              <Rect width="100%" height="100%" rx="26" fill="url(#heroMintGlow)" />
+              <Rect width="100%" height="100%" rx="26" fill="url(#heroIndigoGlow)" />
+              <Circle cx="94%" cy="14%" r="64" stroke="rgba(153,246,228,0.12)" strokeWidth="1" fill="none" />
+              <Circle cx="94%" cy="14%" r="100" stroke="rgba(255,255,255,0.05)" strokeWidth="1" strokeDasharray="3 6" fill="none" />
             </Svg>
           </View>
 
+          {/* Top Row: Label + Interactive Provenance Pill | Savings Rate Badge */}
           <View style={styles.heroTopRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Pressable
+              style={styles.heroLabelBtn}
+              hitSlop={6}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setBasisInfoOpen((v) => !v);
+              }}
+            >
               <Text style={styles.heroLabel}>Available Balance</Text>
               {s ? <BasisBadge basis={s.balance_basis} dark /> : null}
-            </View>
+            </Pressable>
+
             {totalIncome > 0 ? (
               <View
                 style={[
@@ -261,23 +406,29 @@ export default function DashboardScreen() {
                   {
                     backgroundColor:
                       savingsRate >= 20
-                        ? 'rgba(16,185,129,0.2)'
+                        ? 'rgba(52,211,153,0.18)'
                         : savingsRate >= 0
                         ? 'rgba(255,255,255,0.1)'
-                        : 'rgba(239,68,68,0.24)',
+                        : 'rgba(251,113,133,0.22)',
+                    borderColor:
+                      savingsRate >= 20
+                        ? 'rgba(52,211,153,0.35)'
+                        : savingsRate >= 0
+                        ? 'rgba(255,255,255,0.12)'
+                        : 'rgba(251,113,133,0.35)',
                   },
                 ]}
               >
                 <TrendingUp
                   size={11}
-                  color={savingsRate >= 20 ? '#34D399' : savingsRate >= 0 ? '#E2E8F0' : '#FCA5A5'}
+                  color={savingsRate >= 20 ? '#6EE7B7' : savingsRate >= 0 ? '#E2E8F0' : '#FDA4AF'}
                 />
                 <Text
                   style={[
                     styles.ratePillText,
                     {
                       color:
-                        savingsRate >= 20 ? '#34D399' : savingsRate >= 0 ? '#E2E8F0' : '#FCA5A5',
+                        savingsRate >= 20 ? '#6EE7B7' : savingsRate >= 0 ? '#E2E8F0' : '#FDA4AF',
                     },
                   ]}
                 >
@@ -287,79 +438,176 @@ export default function DashboardScreen() {
             ) : null}
           </View>
 
+          {basisInfoOpen ? (
+            <Pressable
+              style={styles.basisTipBox}
+              onPress={() => setBasisInfoOpen(false)}
+            >
+              <Text style={styles.basisTipText}>{basisLabelText}</Text>
+            </Pressable>
+          ) : null}
+
+          {/* Primary Balance + Projected Month-End */}
           <Text style={styles.heroBalance} numberOfLines={1} adjustsFontSizeToFit>
             {fmt(balance)}
           </Text>
 
-          {/* Safe Daily Spend Meter */}
+          {/* Compact Safe-to-Spend & Month-End Projection Strip */}
           {isCurrentMonth && totalIncome > 0 ? (
-            <View style={styles.dailyPill}>
-              <Sparkles size={12} color="#5EEAD4" />
-              <Text style={styles.dailyPillText}>
-                Safe to spend{' '}
-                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
-                  {fmt(Math.round(safeDailySpend))}/day
+            <View style={styles.heroMetaRow}>
+              <View style={styles.dailyPill}>
+                <ShieldCheck size={12} color="#5EEAD4" />
+                <Text style={styles.dailyPillText}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+                    {fmt(Math.round(safeDailySpend))}/day
+                  </Text>{' '}
+                  safe · {daysLeft}d left
                 </Text>
-                {' '}· {daysLeft} day{daysLeft === 1 ? '' : 's'} left
-              </Text>
+              </View>
+              {hasActualTxns ? (
+                <Text style={styles.projText} numberOfLines={1}>
+                  Est. end{' '}
+                  <Text style={{ color: projectedEndBalance >= 0 ? '#6EE7B7' : '#FDA4AF', fontWeight: '800' }}>
+                    {fmt(projectedEndBalance, { compact: Math.abs(projectedEndBalance) >= 100000, showSign: true })}
+                  </Text>
+                </Text>
+              ) : null}
             </View>
           ) : null}
 
-          {/* Cashflow Utilization Bar */}
+          {/* 3-Segment Paycheck Allocation Bar with Today Pace Marker */}
           <View style={styles.cashflowWrap}>
             <View style={styles.cashflowHead}>
-              <Text style={styles.cashflowLabel}>Monthly outflow</Text>
-              <Text style={styles.cashflowPct}>{spendRatio}% of income</Text>
-            </View>
-            <View style={styles.cashflowTrack}>
-              <View
+              <Text style={styles.cashflowLabel}>
+                Paycheck split{isCurrentMonth ? ` · Day ${dayOfMonth}/${daysInCurrMonth}` : ''}
+              </Text>
+              <Text
                 style={[
-                  styles.cashflowFill,
-                  {
-                    width: `${spendRatio}%`,
-                    backgroundColor:
-                      spendRatio > 95
-                        ? '#F87171'
-                        : spendRatio >= 75
-                        ? '#FBBF24'
-                        : '#2DD4BF',
-                  },
+                  styles.cashflowPct,
+                  { color: paceAhead ? '#FCD34D' : '#CCFBF1' },
                 ]}
-              />
+              >
+                {spendRatio}% spent{paceAhead ? ' · fast pace' : ''}
+              </Text>
+            </View>
+
+            <View style={styles.cashflowTrackWrap}>
+              <View style={styles.cashflowTrack}>
+                {fixedPct > 0 ? (
+                  <View
+                    style={[
+                      styles.cashflowSeg,
+                      { width: `${Math.min(fixedPct, 100)}%`, backgroundColor: '#818CF8' },
+                    ]}
+                  />
+                ) : null}
+                {variablePct > 0 ? (
+                  <View
+                    style={[
+                      styles.cashflowSeg,
+                      { width: `${Math.min(variablePct, Math.max(0, 100 - fixedPct))}%`, backgroundColor: '#FF8A70' },
+                    ]}
+                  />
+                ) : null}
+                {remainingPct > 0 && balance > 0 ? (
+                  <View
+                    style={[
+                      styles.cashflowSeg,
+                      { width: `${Math.min(remainingPct, 100)}%`, backgroundColor: 'rgba(45,212,191,0.75)' },
+                    ]}
+                  />
+                ) : null}
+              </View>
+
+              {isCurrentMonth && totalIncome > 0 ? (
+                <View
+                  style={[styles.paceMarker, { left: `${monthElapsedPct}%` }]}
+                  pointerEvents="none"
+                />
+              ) : null}
+            </View>
+
+            <View style={styles.segLegendRow}>
+              <View style={styles.segLegendItem}>
+                <View style={[styles.segDot, { backgroundColor: '#818CF8' }]} />
+                <Text style={styles.segLegendText}>
+                  Fixed {fmt(fixedSpend, { compact: true })}
+                </Text>
+              </View>
+              <View style={styles.segLegendItem}>
+                <View style={[styles.segDot, { backgroundColor: '#FF8A70' }]} />
+                <Text style={styles.segLegendText}>
+                  Var. {fmt(variableSpend, { compact: true })}
+                </Text>
+              </View>
+              <View style={styles.segLegendItem}>
+                <View style={[styles.segDot, { backgroundColor: '#2DD4BF' }]} />
+                <Text style={styles.segLegendText}>
+                  Left {fmt(Math.max(balance, 0), { compact: true })}
+                </Text>
+              </View>
             </View>
           </View>
 
-          {/* Split Glass Metrics */}
+          {/* Upgraded Split Income / Expenses Tiles */}
           <View style={styles.heroSplit}>
             <Pressable
-              style={styles.heroTile}
+              style={({ pressed }) => [styles.heroTile, styles.heroTileIncome, pressed && { opacity: 0.86 }]}
               onPress={() => openMoneyAction({ filter: 'income' })}
             >
-              <View style={styles.tileTop}>
-                <View style={[styles.tileIcon, { backgroundColor: 'rgba(16,185,129,0.2)' }]}>
-                  <ArrowDownLeft size={13} color="#34D399" />
+              <View style={styles.tileTopRow}>
+                <View style={[styles.tileIcon, { backgroundColor: 'rgba(52,211,153,0.18)' }]}>
+                  <ArrowDownLeft size={13} color="#6EE7B7" />
                 </View>
                 <Text style={styles.heroMetricLabel}>Income</Text>
-                {s ? <BasisBadge basis={s.income_basis} dark /> : null}
+                <View
+                  style={[
+                    styles.miniStatusDot,
+                    { backgroundColor: s?.income_basis === 'actual' ? '#34D399' : '#FBBF24' },
+                  ]}
+                />
               </View>
               <Text style={styles.heroMetricVal} numberOfLines={1} adjustsFontSizeToFit>
                 {fmt(totalIncome)}
               </Text>
+              <Text style={styles.heroMetricSub} numberOfLines={1}>
+                {s?.income_basis === 'actual' ? 'Recorded inflow' : 'Est. monthly'}
+              </Text>
             </Pressable>
 
             <Pressable
-              style={styles.heroTile}
+              style={({ pressed }) => [styles.heroTile, styles.heroTileExpense, pressed && { opacity: 0.86 }]}
               onPress={() => openMoneyAction({ filter: 'expense' })}
             >
-              <View style={styles.tileTop}>
-                <View style={[styles.tileIcon, { backgroundColor: 'rgba(255,107,74,0.2)' }]}>
-                  <ArrowUpRight size={13} color="#FF8A70" />
+              <View style={styles.tileTopRow}>
+                <View style={[styles.tileIcon, { backgroundColor: 'rgba(255,138,112,0.2)' }]}>
+                  <ArrowUpRight size={13} color="#FFA18C" />
                 </View>
                 <Text style={styles.heroMetricLabel}>Expenses</Text>
-                {s ? <BasisBadge basis={s.expense_basis} dark /> : null}
+                <View
+                  style={[
+                    styles.miniStatusDot,
+                    { backgroundColor: s?.expense_basis === 'actual' ? '#FF8A70' : '#FBBF24' },
+                  ]}
+                />
               </View>
               <Text style={styles.heroMetricVal} numberOfLines={1} adjustsFontSizeToFit>
                 {fmt(totalExpenses)}
+              </Text>
+              <Text
+                style={[
+                  styles.heroMetricSub,
+                  expenseDeltaPct !== null && {
+                    color: expenseDeltaPct <= 0 ? '#6EE7B7' : '#FDA4AF',
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {expenseDeltaPct !== null
+                  ? `${expenseDeltaPct <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(expenseDeltaPct))}% vs last mo`
+                  : s?.expense_basis === 'actual'
+                  ? `${spendRatio}% of income`
+                  : 'Est. monthly'}
               </Text>
             </Pressable>
           </View>
@@ -413,6 +661,36 @@ export default function DashboardScreen() {
             <Text style={[styles.quickLabel, { color: colors.text }]}>Can I Buy?</Text>
           </Pressable>
         </View>
+
+        {/* Dynamic Next-Best-Action Guidance Strip */}
+        {nextBestAction ? (
+          <Pressable
+            style={({ pressed }) => [
+              styles.nbaCard,
+              {
+                backgroundColor: nbaPalette.bg,
+                borderColor: nbaPalette.border,
+              },
+              pressed && { opacity: 0.9 },
+            ]}
+            onPress={nextBestAction.onPress}
+          >
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[styles.nbaEyebrow, { color: nbaPalette.fg }]}>{nextBestAction.eyebrow}</Text>
+              <Text style={[styles.nbaTitle, { color: colors.heroDark }]} numberOfLines={1}>
+                {nextBestAction.title}
+              </Text>
+              <Text style={[styles.nbaSub, { color: colors.textSecondary }]} numberOfLines={2}>
+                {nextBestAction.subtitle}
+              </Text>
+            </View>
+            <View style={[styles.nbaBtn, { backgroundColor: nbaPalette.btnBg }]}>
+              <Text style={[styles.nbaBtnText, { color: isDark && nextBestAction.tone === 'teal' ? '#081224' : '#FFFFFF' }]}>
+                {nextBestAction.cta}
+              </Text>
+            </View>
+          </Pressable>
+        ) : null}
 
         {/* Savings & Monthly Budget Bento Strip */}
         <View style={styles.rowCards}>
@@ -515,7 +793,6 @@ export default function DashboardScreen() {
                 style={[styles.promptChip, { backgroundColor: colors.surface, borderColor: colors.bannerTealBorder }]}
                 onPress={() => askNemoPrompt(q)}
               >
-                <Sparkles size={11} color={colors.primary} />
                 <Text style={[styles.promptChipText, { color: colors.heroDark }]}>{q}</Text>
               </Pressable>
             ))}
@@ -604,7 +881,7 @@ export default function DashboardScreen() {
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Sparkles size={16} color={colors.primary} />
+                <Lightbulb size={16} color={colors.primary} />
                 <Text style={[styles.sectionTitle, { color: colors.heroDark }]}>Smart Insights</Text>
               </View>
               <Pressable onPress={() => router.push('/(tabs)/nemo')}>
@@ -810,7 +1087,7 @@ export default function DashboardScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
   center: {
     flex: 1,
@@ -877,6 +1154,18 @@ const styles = StyleSheet.create({
   },
   monthLabel: { fontSize: 12.5, fontWeight: '800', color: Colors.heroDark, minWidth: 108, textAlign: 'center' },
 
+  syncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  syncText: { fontSize: 11, fontWeight: '700' },
+
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -885,7 +1174,7 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: Radius.md,
     borderWidth: 1,
-    borderColor: '#FECACA',
+    borderColor: Colors.dangerBorder,
   },
   errorText: { fontSize: 12.5, fontWeight: '600', color: Colors.danger, flex: 1 },
 
@@ -893,15 +1182,17 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     padding: 20,
     overflow: 'hidden',
-    backgroundColor: '#091529',
-    shadowColor: '#0B162C',
-    shadowOffset: { width: 0, height: 10 },
+    backgroundColor: '#0B2338',
+    borderWidth: 1,
+    shadowColor: '#071627',
+    shadowOffset: { width: 0, height: 12 },
     shadowOpacity: 0.22,
-    shadowRadius: 20,
-    elevation: 8,
+    shadowRadius: 22,
+    elevation: 9,
   },
-  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroLabel: { color: '#CBD5E1', fontSize: 13, fontWeight: '600' },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  heroLabelBtn: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
+  heroLabel: { color: '#CBD5E1', fontSize: 12.5, fontWeight: '700', letterSpacing: 0.1 },
   ratePill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -909,57 +1200,119 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: Radius.full,
+    borderWidth: 1,
   },
   ratePillText: { fontSize: 10.5, fontWeight: '800' },
+  basisTipBox: {
+    marginTop: 8,
+    backgroundColor: 'rgba(15,23,42,0.55)',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(148,163,184,0.2)',
+  },
+  basisTipText: { color: '#E2E8F0', fontSize: 11.5, lineHeight: 16 },
   heroBalance: {
     color: '#FFFFFF',
-    fontSize: 38,
+    fontSize: 40,
     fontWeight: '800',
-    marginTop: 8,
-    letterSpacing: -1,
+    marginTop: 10,
+    letterSpacing: -1.1,
     fontVariant: ['tabular-nums'],
+  },
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 8,
   },
   dailyPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(14,165,164,0.22)',
+    gap: 5,
+    backgroundColor: 'rgba(45,212,191,0.16)',
     borderWidth: 1,
     borderColor: 'rgba(94,234,212,0.28)',
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: Radius.full,
-    alignSelf: 'flex-start',
-    marginTop: 8,
   },
   dailyPillText: { color: '#CCFBF1', fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  projText: { color: '#94A3B8', fontSize: 11.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
   deltaBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: Radius.full },
   deltaText: { fontSize: 11, fontWeight: '800' },
-  cashflowWrap: { marginTop: 14, gap: 6 },
-  cashflowHead: { flexDirection: 'row', justifyContent: 'space-between' },
+  cashflowWrap: { marginTop: 16, gap: 7 },
+  cashflowHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   cashflowLabel: { color: '#94A3B8', fontSize: 11, fontWeight: '600' },
-  cashflowPct: { color: '#E2E8F0', fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  cashflowPct: { fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  cashflowTrackWrap: { position: 'relative', justifyContent: 'center' },
   cashflowTrack: {
-    height: 6,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 4,
+    height: 8,
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    borderRadius: 5,
     overflow: 'hidden',
+    gap: 1.5,
   },
-  cashflowFill: { height: '100%', borderRadius: 4 },
-  heroSplit: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  cashflowSeg: { height: '100%' },
+  paceMarker: {
+    position: 'absolute',
+    width: 2.5,
+    height: 14,
+    marginLeft: -1.25,
+    borderRadius: 2,
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.45,
+    shadowRadius: 2,
+  },
+  segLegendRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
+  segLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  segDot: { width: 6, height: 6, borderRadius: 3 },
+  segLegendText: { color: '#CBD5E1', fontSize: 10.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  heroSplit: { flexDirection: 'row', gap: 10, marginTop: 14 },
   heroTile: {
     flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.07)',
+    backgroundColor: 'rgba(255,255,255,0.065)',
     borderRadius: 16,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.09)',
-    gap: 7,
+    borderLeftWidth: 3,
+    gap: 4,
   },
-  tileTop: { flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' },
+  heroTileIncome: { borderLeftColor: '#34D399' },
+  heroTileExpense: { borderLeftColor: '#FF8A70' },
+  tileTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   tileIcon: { width: 22, height: 22, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
-  heroMetricLabel: { color: '#CBD5E1', fontSize: 11.5, fontWeight: '600' },
-  heroMetricVal: { color: '#FFF', fontSize: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroMetricLabel: { color: '#CBD5E1', fontSize: 11.5, fontWeight: '700', flex: 1 },
+  miniStatusDot: { width: 6, height: 6, borderRadius: 3 },
+  heroMetricVal: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
+  heroMetricSub: { color: '#94A3B8', fontSize: 10.5, fontWeight: '600', fontVariant: ['tabular-nums'] },
+
+  nbaCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+  },
+  nbaEyebrow: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.9 },
+  nbaTitle: { fontSize: 13.5, fontWeight: '800' },
+  nbaSub: { fontSize: 11.5, lineHeight: 16, marginTop: 1 },
+  nbaBtn: {
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: Radius.full,
+    flexShrink: 0,
+  },
+  nbaBtnText: { fontSize: 12, fontWeight: '800' },
 
   quickRow: {
     flexDirection: 'row',

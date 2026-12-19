@@ -1,5 +1,5 @@
 // mobile/app/(tabs)/budgets.tsx
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -17,9 +17,10 @@ import * as Haptics from 'expo-haptics';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import {
   Calendar,
+  CheckCircle2,
   Edit3,
   Plus,
-  Sparkles,
+  SlidersHorizontal,
   Target,
   Trash2,
   Wand2,
@@ -29,10 +30,11 @@ import { NemoMascot } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { GoalCelebrationModal } from '../../src/components/GoalCelebrationModal';
 import { PaycheckAllocatorModal } from '../../src/components/PaycheckAllocatorModal';
+import { WhatIfSimulatorModal } from '../../src/components/WhatIfSimulatorModal';
 import { BudgetItem, SavingsGoalItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
-import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { Radius, Shadow, Spacing, ThemeColors } from '../../src/theme/tokens';
 import { formatCurrency, formatMonthLabel, getCurrencySymbol } from '../../src/utils/format';
 
 const BUDGET_CATS = [
@@ -50,6 +52,7 @@ const BUDGET_CATS = [
 
 export default function BudgetsScreen() {
   const { colors, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const userCurrency = useAuthStore((s) => s.user?.currency);
   const {
     dashboard,
@@ -84,6 +87,7 @@ export default function BudgetsScreen() {
   const [toast, setToast] = useState('');
   const [smartLoading, setSmartLoading] = useState(false);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
+  const [simOpen, setSimOpen] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -226,7 +230,7 @@ export default function BudgetsScreen() {
   const totalGoalSaved = goals.reduce((sum, g) => sum + g.current_amount, 0);
 
   const barColor = (status: 'healthy' | 'warning' | 'exceeded') =>
-    status === 'exceeded' ? Colors.danger : status === 'warning' ? Colors.warning : Colors.primary;
+    status === 'exceeded' ? colors.danger : status === 'warning' ? colors.warning : colors.primary;
 
   // Linear run-rate forecast for month-end spending
   const nowDt = new Date();
@@ -254,25 +258,37 @@ export default function BudgetsScreen() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <View style={styles.headerRow}>
+        <View style={styles.headerBlock}>
           <View>
             <Text style={[styles.title, { color: colors.heroDark }]}>Budgets & Goals</Text>
             <Text style={[styles.subtitle, { color: colors.textMuted }]}>{formatMonthLabel(selectedMonth, 'long')}</Text>
           </View>
-          <Pressable
-            style={[styles.smartBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }, smartLoading && { opacity: 0.6 }]}
-            disabled={smartLoading}
-            onPress={() => {
-              if ((dashboard?.summary?.total_income || 0) <= 0) {
-                showToast('Add your monthly income first to allocate your paycheck.');
-                return;
-              }
-              setAllocatorOpen(true);
-            }}
-          >
-            <Wand2 size={14} color={colors.primary} />
-            <Text style={[styles.smartBtnText, { color: colors.primaryDark }]}>Split Pay</Text>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              style={[styles.toolBtn, { backgroundColor: colors.indigoSoft, borderColor: isDark ? 'rgba(129,140,248,0.3)' : '#C7D2FE' }]}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setSimOpen(true);
+              }}
+            >
+              <SlidersHorizontal size={14} color={colors.indigo} />
+              <Text style={[styles.toolBtnText, { color: colors.indigo }]}>What-If</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.toolBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }, smartLoading && { opacity: 0.6 }]}
+              disabled={smartLoading}
+              onPress={() => {
+                if ((dashboard?.summary?.total_income || 0) <= 0) {
+                  showToast('Add your monthly income first to allocate your paycheck.');
+                  return;
+                }
+                setAllocatorOpen(true);
+              }}
+            >
+              <Wand2 size={14} color={colors.primary} />
+              <Text style={[styles.toolBtnText, { color: colors.primaryDark }]}>Split Pay</Text>
+            </Pressable>
+          </View>
         </View>
 
         {toast ? (
@@ -289,7 +305,7 @@ export default function BudgetsScreen() {
               <Text style={styles.celebrateSub}>{celebrateMsg}</Text>
             </View>
             <Pressable onPress={() => setCelebrateMsg('')} hitSlop={8}>
-              <X size={18} color={Colors.success} />
+              <X size={18} color={colors.success} />
             </Pressable>
           </View>
         ) : null}
@@ -487,7 +503,7 @@ export default function BudgetsScreen() {
             <View key={g.id} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={styles.rowBetween}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
-                  {g.progress_pct >= 100 ? <Sparkles size={16} color={colors.success} /> : null}
+                  {g.progress_pct >= 100 ? <CheckCircle2 size={16} color={colors.success} /> : null}
                   <Text style={[styles.cardTitle, { color: colors.heroDark }]} numberOfLines={1}>{g.name}</Text>
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -572,7 +588,7 @@ export default function BudgetsScreen() {
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Set Monthly Budget</Text>
               <Pressable onPress={() => setBudgetModal(false)} hitSlop={8}>
-                <X size={20} color={Colors.textSecondary} />
+                <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
             <ScrollView
@@ -599,7 +615,7 @@ export default function BudgetsScreen() {
               style={styles.input}
               keyboardType="numeric"
               placeholder={`Monthly limit in ${symbol}`}
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={budgetLimit}
               onChangeText={setBudgetLimit}
             />
@@ -627,13 +643,13 @@ export default function BudgetsScreen() {
                 {editingGoalId ? 'Edit Savings Goal' : 'Create Savings Goal'}
               </Text>
               <Pressable onPress={() => setGoalModal(false)} hitSlop={8}>
-                <X size={20} color={Colors.textSecondary} />
+                <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
             <TextInput
               style={styles.input}
               placeholder="Goal name (e.g. Emergency Fund)"
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={goalName}
               onChangeText={setGoalName}
             />
@@ -641,7 +657,7 @@ export default function BudgetsScreen() {
               style={styles.input}
               keyboardType="numeric"
               placeholder={`Target amount (${symbol})`}
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={goalTarget}
               onChangeText={setGoalTarget}
             />
@@ -649,14 +665,14 @@ export default function BudgetsScreen() {
               style={styles.input}
               keyboardType="numeric"
               placeholder={`Already saved (${symbol}, optional)`}
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={goalCurrent}
               onChangeText={setGoalCurrent}
             />
             <TextInput
               style={styles.input}
               placeholder="Target date YYYY-MM-DD (optional)"
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={goalDate}
               onChangeText={setGoalDate}
             />
@@ -684,14 +700,14 @@ export default function BudgetsScreen() {
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Add to {customAddGoal?.name}</Text>
               <Pressable onPress={() => setCustomAddGoal(null)} hitSlop={8}>
-                <X size={20} color={Colors.textSecondary} />
+                <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
             <TextInput
               style={styles.input}
               keyboardType="numeric"
               placeholder={`Amount to add (${symbol})`}
-              placeholderTextColor={Colors.textMuted}
+              placeholderTextColor={colors.textMuted}
               value={customAddAmt}
               onChangeText={setCustomAddAmt}
               autoFocus
@@ -714,14 +730,41 @@ export default function BudgetsScreen() {
         onClose={() => setAllocatorOpen(false)}
         onApply={applySmartBudgetPlan}
       />
+
+      <WhatIfSimulatorModal
+        visible={simOpen}
+        dashboard={dashboard}
+        currency={currency}
+        onClose={() => setSimOpen(false)}
+        onApplyBudgets={async (updates) => {
+          for (const u of updates) {
+            await upsertBudget(u.category, u.monthlyLimit);
+          }
+          showToast(`Applied ${updates.length} simulated budget${updates.length > 1 ? 's' : ''}!`);
+        }}
+      />
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
   scroll: { paddingHorizontal: 18, paddingTop: Spacing.md, gap: 13, paddingBottom: 118 },
+  headerBlock: { gap: 10 },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerActions: { flexDirection: 'row', gap: 8 },
+  toolBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  toolBtnText: { fontSize: 12.5, fontWeight: '800' },
   title: { fontSize: 23, fontWeight: '800', color: Colors.heroDark, letterSpacing: -0.3 },
   subtitle: { fontSize: 12, fontWeight: '600', color: Colors.textMuted, marginTop: 1 },
   smartBtn: {
@@ -850,21 +893,30 @@ const styles = StyleSheet.create({
   },
   emptyText: { fontSize: 13, color: Colors.textSecondary, lineHeight: 19 },
 
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.48)', justifyContent: 'flex-end' },
+  modalBackdrop: { flex: 1, backgroundColor: Colors.backdrop, justifyContent: 'flex-end' },
   modalSheet: {
     backgroundColor: Colors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
     padding: Spacing.lg,
     gap: 12,
   },
   dialogBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.52)',
+    backgroundColor: Colors.backdropStrong,
     justifyContent: 'center',
     padding: Spacing.lg,
   },
-  dialog: { backgroundColor: Colors.surface, borderRadius: 24, padding: 20, gap: 12 },
+  dialog: {
+    backgroundColor: Colors.surface,
+    borderRadius: 24,
+    padding: 20,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
   modalTitle: { fontSize: 18, fontWeight: '800', color: Colors.heroDark },
   catChip: {
     backgroundColor: Colors.bg,
@@ -876,7 +928,7 @@ const styles = StyleSheet.create({
   },
   catChipActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
   catChipText: { fontSize: 12, fontWeight: '700', color: Colors.text },
-  catChipTextActive: { color: '#FFF' },
+  catChipTextActive: { color: Colors.onPrimary },
   input: {
     backgroundColor: Colors.bg,
     borderWidth: 1,
@@ -892,5 +944,5 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
     alignItems: 'center',
   },
-  saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '800' },
+  saveBtnText: { color: Colors.onPrimary, fontSize: 15, fontWeight: '800' },
 });

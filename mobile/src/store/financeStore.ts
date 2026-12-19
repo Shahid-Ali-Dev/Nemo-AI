@@ -1,5 +1,7 @@
 // mobile/src/store/financeStore.ts
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiRequest, getStoredToken } from '../services/api';
 import { NemoMood } from '../components/NemoMascot';
 import { MonthlyTrendPoint } from '../components/TrendChart';
@@ -97,10 +99,12 @@ interface FinanceState {
   trends: TrendsData | null;
   transactions: TransactionItem[];
   loading: boolean;
+  syncing: boolean;
   error: string | null;
   selectedMonth: string;
 
   setSelectedMonth: (month: string) => void;
+  reset: () => void;
   fetchDashboard: (month?: string) => Promise<void>;
   fetchTrends: (months?: number) => Promise<void>;
   fetchTransactions: (filters?: { type?: string; category?: string; month?: string }) => Promise<void>;
@@ -120,31 +124,46 @@ const currentMonthKey = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 
-export const useFinanceStore = create<FinanceState>((set, get) => ({
-  dashboard: null,
-  trends: null,
-  transactions: [],
-  loading: false,
-  error: null,
-  selectedMonth: currentMonthKey(),
+export const useFinanceStore = create<FinanceState>()(
+  persist(
+    (set, get) => ({
+      dashboard: null,
+      trends: null,
+      transactions: [],
+      loading: false,
+      syncing: false,
+      error: null,
+      selectedMonth: currentMonthKey(),
 
-  setSelectedMonth: (month) => {
-    set({ selectedMonth: month });
-    get().fetchDashboard(month);
-  },
+      reset: () =>
+        set({
+          dashboard: null,
+          trends: null,
+          transactions: [],
+          loading: false,
+          syncing: false,
+          error: null,
+          selectedMonth: currentMonthKey(),
+        }),
 
-  fetchDashboard: async (month) => {
-    const token = await getStoredToken();
-    if (!token) return;
-    const targetMonth = month || get().selectedMonth;
-    set({ loading: !get().dashboard, error: null });
-    try {
-      const data = await apiRequest<DashboardData>(`/api/finance/dashboard?month=${targetMonth}`);
-      set({ dashboard: data, loading: false });
-    } catch (err: any) {
-      set({ error: err.message || 'Could not load dashboard.', loading: false });
-    }
-  },
+      setSelectedMonth: (month) => {
+        set({ selectedMonth: month });
+        get().fetchDashboard(month);
+      },
+
+      fetchDashboard: async (month) => {
+        const token = await getStoredToken();
+        if (!token) return;
+        const targetMonth = month || get().selectedMonth;
+        const hasCache = Boolean(get().dashboard);
+        set({ loading: !hasCache, syncing: hasCache, error: null });
+        try {
+          const data = await apiRequest<DashboardData>(`/api/finance/dashboard?month=${targetMonth}`);
+          set({ dashboard: data, loading: false, syncing: false });
+        } catch (err: any) {
+          set({ error: err.message || 'Could not load dashboard.', loading: false, syncing: false });
+        }
+      },
 
   fetchTrends: async (months = 6) => {
     const token = await getStoredToken();
@@ -280,4 +299,15 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     await apiRequest(`/api/finance/goals/${id}`, { method: 'DELETE' });
     await get().fetchDashboard();
   },
-}));
+    }),
+    {
+      name: 'nemo_finance_cache_v1',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (s) => ({
+        dashboard: s.dashboard,
+        trends: s.trends,
+        selectedMonth: s.selectedMonth,
+      }),
+    }
+  )
+);

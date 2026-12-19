@@ -1,12 +1,41 @@
 # backend/app/api/finance.py
 from datetime import date
+import json
+import time
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
+from app.services.ai_fallback import groq_chat_with_fallback
 from app.services.finance_service import compute_financial_snapshot, compute_monthly_trends
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
+
+# Simple 1-hour in-memory cache for Frankfurter FX API (zero key, free)
+_FX_CACHE: dict[str, tuple[float, dict]] = {}
+_FX_TTL_SECS = 3600.0
+ALLOWED_FX_CODES = ("INR", "USD", "EUR", "GBP")
+
+ALLOWED_TXN_CATEGORIES = [
+    "Salary & Income",
+    "Housing",
+    "Groceries",
+    "Food & Dining",
+    "Transportation",
+    "Utilities & Bills",
+    "Shopping",
+    "Entertainment",
+    "Subscriptions",
+    "Healthcare",
+    "Debt & EMI",
+    "Transfers & Savings",
+    "Other",
+]
+
+
+class SmsParseIn(BaseModel):
+    text: str = Field(min_length=5, max_length=1500)
 
 
 class TransactionIn(BaseModel):
@@ -332,3 +361,108 @@ async def delete_goal(goal_id: str, user_id: str = Depends(get_current_user_id))
             "DELETE FROM savings_goals WHERE id = $1 AND user_id = $2", goal_id, user_id
         )
     return {"deleted": True}
+
+
+# --- QUICK SMS / UPI ALERT PARSER ---
+
+@router.post("/parse-sms")
+async def parse_sms_transaction(
+    payload: SmsParseIn,
+    _user_id: str = Depends(get_current_user_id),
+):
+    today_iso = date.today().isoformat()
+    system_prompt = (
+        f"Extract ONE financial transaction from this bank/UPI/card SMS or alert text. Today is {today_iso}.\n"
+        f"Categories allowed: {ALLOWED_TXN_CATEGORIES}.\n"
+        "Return STRICT JSON:\n"
+        "{\n"
+        '  "is_transaction": true or false,\n'
+        '  "type": "expense" or "income",\n'
+        '  "amount": positive number,\n'
+        '  "category": "one of allowed categories",\n'
+        '  "description": "short clean merchant/sender name",\n'
+        f'  "txn_date": "YYYY-MM-DD (default {today_iso} if missing)",\n'
+        '  "is_recurring": true or false,\n'
+        '  "reason": "only if is_transaction is false"\n'
+        "}\n"
+        "Rules: Debited/spent/paid/sent -> expense. Credited/received/salary/refund -> income. Never invent amounts."
+    )
+    try:
+        resp, _model = await groq_chat_with_fallback(
+            temperature=0.05,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": payload.text.strip()},
+            ],
+        )
+        parsed = json.loads(resp.choices[0].message.content or "{}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not parse alert text right now: {str(exc)[:100]}")
+
+    if not parsed.get("is_transaction"):
+        raise HTTPException(
+            status_code=422,
+            detail=parsed.get("reason") or "Couldn't find a valid debit/credit transaction in that text.",
+        )
+
+    try:
+        amt = round(abs(float(parsed.get("amount", 0))), 2)
+    except (TypeError, ValueError):
+        amt = 0.0
+    if amt <= 0:
+        raise HTTPException(status_code=422, detail="Could not detect a valid transaction amount.")
+
+    cat = parsed.get("category") if parsed.get("category") in ALLOWED_TXN_CATEGORIES else "Other"
+    txn_type = "income" if str(parsed.get("type", "")).lower() == "income" else "expense"
+    parsed_date = _parse_date(str(parsed.get("txn_date") or today_iso)).isoformat()
+
+    return {
+        "parsed": {
+            "type": txn_type,
+            "amount": amt,
+            "category": cat,
+            "description": str(parsed.get("description") or cat)[:120],
+            "txn_date": parsed_date,
+            "is_recurring": bool(parsed.get("is_recurring", cat == "Subscriptions")),
+        }
+    }
+
+
+# --- LIVE FX RATES (Frankfurter API — free, no key required) ---
+
+@router.get("/fx-rates")
+async def get_fx_rates(base: str = Query(default="INR")):
+    base_code = base.upper()
+    if base_code not in ALLOWED_FX_CODES:
+        base_code = "INR"
+
+    now = time.monotonic()
+    cached = _FX_CACHE.get(base_code)
+    if cached and (now - cached[0]) < _FX_TTL_SECS:
+        return cached[1]
+
+    targets = ",".join(c for c in ALLOWED_FX_CODES if c != base_code)
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get(f"https://api.frankfurter.app/latest?from={base_code}&to={targets}")
+            res.raise_for_status()
+            data = res.json()
+        payload = {
+            "base": base_code,
+            "date": data.get("date") or date.today().isoformat(),
+            "rates": {base_code: 1.0, **(data.get("rates") or {})},
+            "source": "frankfurter",
+        }
+        _FX_CACHE[base_code] = (now, payload)
+        return payload
+    except Exception:
+        # Graceful static fallback so UI stays responsive offline
+        fallback_usd = {"USD": 1.0, "INR": 84.0, "EUR": 0.92, "GBP": 0.79}
+        b_rate = fallback_usd[base_code]
+        return {
+            "base": base_code,
+            "date": date.today().isoformat(),
+            "rates": {k: round(v / b_rate, 4) for k, v in fallback_usd.items()},
+            "source": "fallback",
+        }

@@ -1,5 +1,5 @@
 // mobile/app/(tabs)/nemo.tsx
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -16,7 +16,12 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
@@ -30,6 +35,7 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  MessageCircle,
   Mic,
   Pencil,
   Plus,
@@ -37,7 +43,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -50,10 +55,11 @@ import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { playFeedback } from '../../src/services/feedback';
 import { useFinanceStore } from '../../src/store/financeStore';
+import { useNotificationStore } from '../../src/store/notificationStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useAppPrefsStore } from '../../src/store/themeStore';
 import { useTheme } from '../../src/theme/useTheme';
-import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { Radius, Shadow, Spacing, ThemeColors } from '../../src/theme/tokens';
 import { getCurrencySymbol } from '../../src/utils/format';
 
 interface ToolActionCard {
@@ -63,6 +69,16 @@ interface ToolActionCard {
   subtitle: string;
   entity_id?: string;
   undone?: boolean;
+  undo_meta?: Record<string, any>;
+  reminder_payload?: {
+    title: string;
+    body: string;
+    cadence: 'daily' | 'weekly' | 'monthly';
+    hour: number;
+    minute: number;
+    route: string;
+  };
+  reminderActivated?: boolean;
 }
 
 interface ChatAttachment {
@@ -103,6 +119,7 @@ interface ChatSessionItem {
 
 export default function NemoChatScreen() {
   const { colors, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const nemoVoice = useAppPrefsStore((s) => s.nemoVoice);
   const router = useRouter();
   const params = useLocalSearchParams<{ prompt?: string }>();
@@ -131,8 +148,27 @@ export default function NemoChatScreen() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [thinkingStage, setThinkingStage] = useState(0);
   const [mood, setMood] = useState<NemoMood>('idle');
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+
+  const THINKING_STEPS = [
+    'Checking your live snapshot…',
+    'Reviewing budgets & spending…',
+    'Drafting your recommendation…',
+  ];
+
+  useEffect(() => {
+    if (!sending) {
+      setThinkingStage(0);
+      return;
+    }
+    const id = setInterval(() => {
+      setThinkingStage((prev) => (prev + 1) % THINKING_STEPS.length);
+    }, 1600);
+    return () => clearInterval(id);
+  }, [sending]);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [recording, setRecording] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
@@ -347,16 +383,46 @@ export default function NemoChatScreen() {
     if (!recording) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
-      await recording.stopAndUnloadAsync();
+      await audioRecorder.stop();
     } catch {}
-    setRecording(null);
+    setRecording(false);
     setMood('idle');
   };
 
-  const undoToolTransaction = async (msgId: string, actIdx: number, entityId: string) => {
+  const undoToolAction = async (msgId: string, actIdx: number) => {
     playFeedback('delete');
     try {
-      await apiRequest(`/api/finance/transactions/${entityId}`, { method: 'DELETE' });
+      const res = await apiRequest<{ tool_actions: ToolActionCard[]; did_mutate_finance?: boolean }>(
+        `/api/chat/messages/${msgId}/undo`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action_index: actIdx }),
+        }
+      );
+      setMessages((prev) =>
+        prev.map((m) => (m.id !== msgId ? m : { ...m, tool_actions: res.tool_actions }))
+      );
+      if (res.did_mutate_finance) fetchDashboard();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not undo action.');
+    }
+  };
+
+  const activateReminderFromAction = async (msgId: string, actIdx: number, act: ToolActionCard) => {
+    if (!act.reminder_payload) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    try {
+      await useNotificationStore.getState().addCustomReminder({
+        title: act.reminder_payload.title,
+        body: act.reminder_payload.body,
+        cadence: act.reminder_payload.cadence,
+        hour: act.reminder_payload.hour,
+        minute: act.reminder_payload.minute,
+        weekday: 2,
+        dayOfMonth: 1,
+        route: act.reminder_payload.route || '/(tabs)/budgets',
+        enabled: true,
+      });
       setMessages((prev) =>
         prev.map((m) =>
           m.id !== msgId
@@ -364,14 +430,15 @@ export default function NemoChatScreen() {
             : {
                 ...m,
                 tool_actions: (m.tool_actions || []).map((a, idx) =>
-                  idx === actIdx ? { ...a, undone: true, title: `Undid: ${a.title}` } : a
+                  idx === actIdx
+                    ? { ...a, reminderActivated: true, subtitle: 'Scheduled in Notification Center' }
+                    : a
                 ),
               }
         )
       );
-      fetchDashboard();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Could not undo transaction.');
+      setErrorMsg(err.message || 'Could not schedule reminder.');
     }
   };
 
@@ -379,17 +446,16 @@ export default function NemoChatScreen() {
     try {
       setErrorMsg('');
       await stopAnySpeech();
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Allow microphone permission to talk to Nemo.');
         return;
       }
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
-      const { recording: rec } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      setRecording(rec);
+      setRecording(true);
       setMood('listening');
     } catch {
       setErrorMsg('Could not access microphone.');
@@ -403,9 +469,9 @@ export default function NemoChatScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
-      await recording.stopAndUnloadAsync();
-      const uri = recording.getURI();
-      setRecording(null);
+      await audioRecorder.stop();
+      const uri = audioRecorder.uri;
+      setRecording(false);
       if (!uri) throw new Error('Audio recording failed.');
 
       const token = await getStoredToken();
@@ -834,23 +900,31 @@ export default function NemoChatScreen() {
                 ]}
               >
                 {act.status === 'warning' ? (
-                  <AlertTriangle size={16} color={Colors.warning} />
+                  <AlertTriangle size={16} color={colors.warning} />
                 ) : (
-                  <CheckCircle2 size={16} color={act.undone ? Colors.textMuted : Colors.success} />
+                  <CheckCircle2 size={16} color={act.undone ? colors.textMuted : colors.success} />
                 )}
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.actionTitle, act.undone && { color: Colors.textMuted, textDecorationLine: 'line-through' }]}>
+                  <Text style={[styles.actionTitle, act.undone && { color: colors.textMuted, textDecorationLine: 'line-through' }]}>
                     {act.title}
                   </Text>
                   <Text style={styles.actionSub}>{act.subtitle}</Text>
                 </View>
-                {act.tool === 'log_transaction' && act.entity_id && !act.undone ? (
+                {!act.undone &&
+                ((act.tool === 'log_transaction' && act.entity_id) || Boolean(act.undo_meta)) ? (
                   <Pressable
                     style={styles.undoChip}
-                    onPress={() => undoToolTransaction(item.id, idx, act.entity_id!)}
+                    onPress={() => undoToolAction(item.id, idx)}
                   >
-                    <RotateCcw size={11} color={Colors.heroDark} />
+                    <RotateCcw size={11} color={colors.heroDark} />
                     <Text style={styles.undoChipText}>Undo</Text>
+                  </Pressable>
+                ) : act.tool === 'create_reminder' && act.reminder_payload && !act.reminderActivated ? (
+                  <Pressable
+                    style={[styles.undoChip, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
+                    onPress={() => activateReminderFromAction(item.id, idx, act)}
+                  >
+                    <Text style={[styles.undoChipText, { color: colors.primaryDark }]}>Activate</Text>
                   </Pressable>
                 ) : act.tool === 'update_category_budget' || act.tool === 'create_or_update_savings_goal' ? (
                   <Pressable
@@ -874,13 +948,13 @@ export default function NemoChatScreen() {
               accessibilityLabel={isSpeaking ? 'Stop speaking' : 'Listen to Nemo reply'}
             >
               {isLoadingTts ? (
-                <ActivityIndicator size={12} color={Colors.primary} />
+                <ActivityIndicator size={12} color={colors.primary} />
               ) : isSpeaking ? (
-                <Square size={11} color="#FFF" fill="#FFF" />
+                <Square size={11} color={colors.onPrimary} fill={colors.onPrimary} />
               ) : (
-                <Volume2 size={13} color={Colors.primary} />
+                <Volume2 size={13} color={colors.primary} />
               )}
-              <Text style={[styles.msgActionText, isSpeaking && { color: '#FFF' }]}>
+              <Text style={[styles.msgActionText, isSpeaking && { color: colors.onPrimary }]}>
                 {isLoadingTts ? 'Loading' : isSpeaking ? 'Stop' : 'Speak'}
               </Text>
             </Pressable>
@@ -891,7 +965,7 @@ export default function NemoChatScreen() {
               onPress={() => regenerateReply(item)}
               accessibilityLabel="Regenerate reply"
             >
-              <RefreshCw size={13} color={Colors.textMuted} />
+              <RefreshCw size={13} color={colors.textMuted} />
             </Pressable>
 
             {Platform.OS === 'web' ? (
@@ -901,9 +975,9 @@ export default function NemoChatScreen() {
                 accessibilityLabel="Copy reply"
               >
                 {isCopied ? (
-                  <Check size={13} color={Colors.success} />
+                  <Check size={13} color={colors.success} />
                 ) : (
-                  <Copy size={13} color={Colors.textMuted} />
+                  <Copy size={13} color={colors.textMuted} />
                 )}
               </Pressable>
             ) : null}
@@ -923,7 +997,7 @@ export default function NemoChatScreen() {
                 }}
                 accessibilityLabel="Edit message"
               >
-                <Pencil size={12} color={Colors.textMuted} />
+                <Pencil size={12} color={colors.textMuted} />
               </Pressable>
             ) : null}
             {Platform.OS === 'web' ? (
@@ -933,9 +1007,9 @@ export default function NemoChatScreen() {
                 accessibilityLabel="Copy message"
               >
                 {isCopied ? (
-                  <Check size={12} color={Colors.success} />
+                  <Check size={12} color={colors.success} />
                 ) : (
-                  <Copy size={12} color={Colors.textMuted} />
+                  <Copy size={12} color={colors.textMuted} />
                 )}
               </Pressable>
             ) : null}
@@ -951,7 +1025,6 @@ export default function NemoChatScreen() {
                 style={styles.followUpChip}
                 onPress={() => sendText(q)}
               >
-                <Sparkles size={11} color={Colors.primary} />
                 <Text style={styles.followUpText}>{q}</Text>
               </Pressable>
             ))}
@@ -1045,7 +1118,7 @@ export default function NemoChatScreen() {
                   style={[styles.starterChip, { backgroundColor: colors.surface, borderColor: colors.border }]}
                   onPress={() => sendText(q)}
                 >
-                  <Sparkles size={14} color={colors.primary} />
+                  <MessageCircle size={14} color={colors.primary} />
                   <Text style={[styles.starterText, { color: colors.heroDark }]}>{q}</Text>
                 </Pressable>
               ))}
@@ -1064,8 +1137,8 @@ export default function NemoChatScreen() {
                 <View style={styles.thinkingRow}>
                   <NemoMascot mood="thinking" size={34} showShadow={false} />
                   <View style={styles.thinkingBubble}>
-                    <ActivityIndicator size="small" color={Colors.primary} />
-                    <Text style={styles.thinkingText}>Nemo is crunching your numbers...</Text>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={styles.thinkingText}>{THINKING_STEPS[thinkingStage]}</Text>
                   </View>
                 </View>
               ) : undefined
@@ -1114,7 +1187,7 @@ export default function NemoChatScreen() {
             {recording ? (
               <View style={styles.recordingBar}>
                 <Pressable style={styles.cancelRecBtn} onPress={cancelVoiceRecording} hitSlop={8}>
-                  <X size={16} color={Colors.textSecondary} />
+                  <X size={16} color={colors.textSecondary} />
                 </Pressable>
                 <VoiceWaveform />
                 <Text style={styles.recTimer}>
@@ -1443,21 +1516,21 @@ export default function NemoChatScreen() {
             <View style={styles.historyHead}>
               <Text style={styles.historyTitle}>Conversation History</Text>
               <Pressable onPress={() => setHistoryOpen(false)} hitSlop={8}>
-                <X size={22} color={Colors.textSecondary} />
+                <X size={22} color={colors.textSecondary} />
               </Pressable>
             </View>
 
             <Pressable style={styles.newChatBtn} onPress={startNewChat}>
-              <Plus size={16} color="#FFF" />
-              <Text style={styles.newChatBtnText}>Start New Conversation</Text>
+              <Plus size={16} color={colors.onPrimary} />
+              <Text style={[styles.newChatBtnText, { color: colors.onPrimary }]}>Start New Conversation</Text>
             </Pressable>
 
             <View style={styles.historySearchBox}>
-              <Search size={14} color={Colors.textMuted} />
+              <Search size={14} color={colors.textMuted} />
               <TextInput
                 style={styles.historySearchInput}
                 placeholder="Search past chats..."
-                placeholderTextColor={Colors.textMuted}
+                placeholderTextColor={colors.textMuted}
                 value={historySearch}
                 onChangeText={setHistorySearch}
               />
@@ -1504,10 +1577,10 @@ export default function NemoChatScreen() {
                       style={{ padding: 6 }}
                       accessibilityLabel="Rename conversation"
                     >
-                      <Pencil size={15} color={Colors.textSecondary} />
+                      <Pencil size={15} color={colors.textSecondary} />
                     </Pressable>
                     <Pressable onPress={() => removeSession(s.id)} style={{ padding: 6 }}>
-                      <Trash2 size={16} color={Colors.danger} />
+                      <Trash2 size={16} color={colors.danger} />
                     </Pressable>
                   </Pressable>
                 ))
@@ -1520,7 +1593,7 @@ export default function NemoChatScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
   header: {
     flexDirection: 'row',
@@ -1883,11 +1956,13 @@ const styles = StyleSheet.create({
     ...Shadow.floating,
   },
   micBtnActive: { backgroundColor: Colors.accent },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.48)', justifyContent: 'flex-end' },
+  modalBackdrop: { flex: 1, backgroundColor: Colors.backdrop, justifyContent: 'flex-end' },
   historySheet: {
     backgroundColor: Colors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
     padding: Spacing.lg,
     maxHeight: '78%',
   },
@@ -1902,7 +1977,7 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     borderRadius: Radius.full,
   },
-  newChatBtnText: { color: '#FFF', fontWeight: '800', fontSize: 14 },
+  newChatBtnText: { color: Colors.onPrimary, fontWeight: '800', fontSize: 14 },
   noHistory: { textAlign: 'center', color: Colors.textSecondary, marginVertical: 20 },
   sessionRow: {
     flexDirection: 'row',

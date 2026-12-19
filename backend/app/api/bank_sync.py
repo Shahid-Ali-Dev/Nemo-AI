@@ -1,8 +1,10 @@
 # backend/app/api/bank_sync.py
 import asyncio
+from datetime import date
 import httpx
 from fastapi import APIRouter, HTTPException
 from app.core.config import settings
+from app.services.pdf_service import build_estimated_profile_from_txns
 
 router = APIRouter(prefix="/api/bank", tags=["bank"])
 PLAID_BASE = "https://sandbox.plaid.com"
@@ -75,6 +77,8 @@ async def plaid_sandbox_sync():
     total_income = 0.0
     total_expenses = 0.0
     recurring_count = 0
+    category_totals: dict[str, float] = {}
+    today_iso = date.today().isoformat()
 
     for idx, t in enumerate(added[:40]):
         raw_amt = float(t.get("amount", 0))
@@ -91,13 +95,14 @@ async def plaid_sandbox_sync():
             total_income += amt
         else:
             total_expenses += amt
+            category_totals[cat] = round(category_totals.get(cat, 0.0) + amt, 2)
         if is_rec:
             recurring_count += 1
 
         txns.append(
             {
                 "temp_id": f"plaid_{idx}",
-                "txn_date": t.get("date", "2026-12-01"),
+                "txn_date": t.get("date") or today_iso,
                 "description": (t.get("merchant_name") or t.get("name") or "Bank Transaction")[:120],
                 "amount": amt,
                 "type": txn_type,
@@ -105,6 +110,9 @@ async def plaid_sandbox_sync():
                 "is_recurring": is_rec,
             }
         )
+
+    top_category = max(category_totals, key=category_totals.get) if category_totals else "Other"
+    estimated_profile = build_estimated_profile_from_txns(txns, "USD")
 
     return {
         "bank_name": "First Platypus Bank (Plaid Sandbox)",
@@ -116,7 +124,9 @@ async def plaid_sandbox_sync():
             "net_cashflow": round(total_income - total_expenses, 2),
             "transaction_count": len(txns),
             "recurring_count": recurring_count,
-            "top_expense_category": txns[0]["category"] if txns else "Other",
+            "top_expense_category": top_category,
+            "category_breakdown": category_totals,
         },
+        "estimated_profile": estimated_profile,
         "transactions": txns,
     }

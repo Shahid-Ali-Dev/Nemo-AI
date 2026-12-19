@@ -1,5 +1,5 @@
 // mobile/src/components/NemoMascot.tsx
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
@@ -15,7 +15,8 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { Colors } from '../theme/tokens';
+import { useTheme } from '../theme/useTheme';
+import { ThemeColors } from '../theme/tokens';
 
 export type NemoMood = 'idle' | 'listening' | 'thinking' | 'happy' | 'concerned';
 
@@ -27,13 +28,13 @@ export const NEMO_ASSETS: Record<NemoMood, any> = {
   concerned: require('../../assets/nemo/concerned.png'),
 };
 
-const MOOD_GLOW: Record<NemoMood, string> = {
-  idle: Colors.primary,
-  listening: Colors.accent,
-  thinking: '#818CF8',
-  happy: '#10B981',
-  concerned: Colors.warning,
-};
+const getMoodGlow = (colors: ThemeColors): Record<NemoMood, string> => ({
+  idle: colors.primary,
+  listening: colors.accent,
+  thinking: colors.indigo,
+  happy: colors.success,
+  concerned: colors.warning,
+});
 
 function SparkleStar({ size = 14, color = '#5EEAD4' }: { size?: number; color?: string }) {
   return (
@@ -67,6 +68,7 @@ export function NemoMascot({
   interactive = false,
   onPress,
 }: Props) {
+  const { colors } = useTheme();
   const scaleX = useSharedValue(1);
   const scaleY = useSharedValue(1);
   const rotate = useSharedValue(0);
@@ -365,9 +367,36 @@ export function NemoMascot({
     }
   }, [mood, showPulse, darkSurface, pulseScale, pulseOpacity, pulse2Scale, pulse2Opacity]);
 
+  const tapResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastMoodRef = useRef<NemoMood>(mood);
+
+  useEffect(() => {
+    lastMoodRef.current = mood;
+  }, [mood]);
+
+  useEffect(() => {
+    return () => {
+      if (tapResetTimerRef.current) {
+        clearTimeout(tapResetTimerRef.current);
+        tapResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handlePress = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    // Joyful squish-boop + burst ring
+    if (tapResetTimerRef.current) {
+      clearTimeout(tapResetTimerRef.current);
+      tapResetTimerRef.current = null;
+    }
+
+    const moodBeforeTap = lastMoodRef.current;
+
+    // Joyful squish-boop + burst ring (cancel any competing transform loop first)
+    cancelAnimation(scaleX);
+    cancelAnimation(scaleY);
+    cancelAnimation(rotate);
+
     scaleX.value = withSequence(
       withTiming(1.16, { duration: 90 }),
       withSpring(0.92, { damping: 7, stiffness: 260 }),
@@ -389,9 +418,14 @@ export function NemoMascot({
     tapBurstOpacity.value = withTiming(0, { duration: 480, easing: Easing.out(Easing.ease) });
 
     onPress?.();
-    setTimeout(() => {
-      playMoodAnimation();
-    }, 450);
+
+    // Only resume the current mood loop if the tap didn't switch mood (mood switch triggers its own effect cleanly)
+    tapResetTimerRef.current = setTimeout(() => {
+      tapResetTimerRef.current = null;
+      if (lastMoodRef.current === moodBeforeTap) {
+        playMoodAnimation();
+      }
+    }, 480);
   };
 
   const characterStyle = useAnimatedStyle(() => ({
@@ -447,7 +481,7 @@ export function NemoMascot({
     opacity: fx3Op.value,
   }));
 
-  const glow = MOOD_GLOW[mood];
+  const glow = getMoodGlow(colors)[mood];
   const sparkleColor = darkSurface ? '#7EF9E8' : glow;
   const accentColor = mood === 'listening' ? '#FF9A80' : mood === 'thinking' ? '#A5B4FC' : '#FCD34D';
 

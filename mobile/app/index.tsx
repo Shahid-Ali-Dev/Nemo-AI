@@ -1,6 +1,6 @@
 // mobile/app/index.tsx
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -12,7 +12,6 @@ import {
   FileText,
   Mic,
   Repeat,
-  Sparkles,
   Target,
   TrendingUp,
 } from 'lucide-react-native';
@@ -74,7 +73,14 @@ const AI_CAPABILITIES = [
 export default function SplashWelcomeScreen() {
   const router = useRouter();
   const { user, hydrated } = useAuthStore();
+  const { height: screenHeight } = useWindowDimensions();
   const [stageIdx, setStageIdx] = useState(0);
+  const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const userInteractedRef = useRef(false);
+
+  const isCompact = screenHeight < 740;
+  const isVeryCompact = screenHeight < 660;
+  const mascotSize = isVeryCompact ? 98 : isCompact ? 118 : 142;
 
   useEffect(() => {
     if (!hydrated) return;
@@ -86,17 +92,35 @@ export default function SplashWelcomeScreen() {
   }, [hydrated, user, router]);
 
   useEffect(() => {
-    const timer = setInterval(() => {
+    if (autoTimerRef.current) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    const delayMs = userInteractedRef.current ? 12000 : 4800;
+    autoTimerRef.current = setTimeout(() => {
+      userInteractedRef.current = false;
       setStageIdx((prev) => (prev + 1) % SHOWCASE_STATES.length);
-    }, 4200);
-    return () => clearInterval(timer);
-  }, []);
+    }, delayMs);
+    return () => {
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+    };
+  }, [stageIdx]);
 
   const current = SHOWCASE_STATES[stageIdx];
 
-  const handleMascotTap = () => {
+  const handleMascotTap = useCallback(() => {
+    userInteractedRef.current = true;
     setStageIdx((prev) => (prev + 1) % SHOWCASE_STATES.length);
-  };
+  }, []);
+
+  const handleDotPress = useCallback((idx: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    userInteractedRef.current = true;
+    setStageIdx(idx);
+  }, []);
 
   const handleStart = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -130,10 +154,10 @@ export default function SplashWelcomeScreen() {
       </View>
 
       <SafeAreaView style={styles.safe} edges={['top']}>
-        {/* Top Brand Bar */}
+        {/* Top Brand Bar (dedicated z-layer so stage can never overlap it) */}
         <View style={styles.brandRow}>
           <View style={styles.brandPill}>
-            <Sparkles size={13} color="#5EEAD4" />
+            <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#5EEAD4' }} />
             <Text style={styles.brandText}>nemo ai</Text>
           </View>
           <View style={styles.liveChip}>
@@ -142,82 +166,90 @@ export default function SplashWelcomeScreen() {
           </View>
         </View>
 
-        {/* Calm Hero Stage */}
-        <View style={styles.stage}>
-          {/* Static-layout Speech Bubble */}
-          <View style={styles.speechBubble}>
-            <Text style={styles.speechText} numberOfLines={1}>
-              {current.caption}
-            </Text>
-            <View style={styles.speechTail} />
-          </View>
+        {/* Responsive Bounded Hero Stage */}
+        <View style={[styles.stage, isCompact && styles.stageCompact]}>
+          <View style={styles.heroCenter}>
+            {/* Speech Bubble — constrained inside stage below brandRow */}
+            <View style={[styles.speechBubble, isCompact && styles.speechBubbleCompact]}>
+              <Text style={[styles.speechText, isCompact && { fontSize: 12 }]} numberOfLines={2}>
+                {current.caption}
+              </Text>
+              <View style={styles.speechTail} />
+            </View>
 
-          {/* Interactive Nemo Mascot */}
-          <View style={styles.mascotWrap}>
-            <NemoMascot
-              mood={current.mood}
-              size={148}
-              showShadow
-              showEffects
-              darkSurface
-              interactive
-              onPress={handleMascotTap}
-            />
-          </View>
-
-          {/* Mood Indicator Dots */}
-          <View style={styles.moodDots}>
-            {SHOWCASE_STATES.map((item, idx) => (
-              <Pressable
-                key={item.mood}
-                hitSlop={8}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setStageIdx(idx);
-                }}
-                style={[
-                  styles.moodDot,
-                  idx === stageIdx && { width: 20, backgroundColor: item.accent },
-                ]}
+            {/* Interactive Nemo Mascot */}
+            <View style={styles.mascotWrap}>
+              <NemoMascot
+                mood={current.mood}
+                size={mascotSize}
+                showShadow
+                showEffects
+                darkSurface
+                interactive
+                onPress={handleMascotTap}
               />
-            ))}
+            </View>
+
+            {/* Mood Indicator Dots */}
+            <View style={[styles.moodDots, isCompact && { marginBottom: 8 }]}>
+              {SHOWCASE_STATES.map((item, idx) => (
+                <Pressable
+                  key={item.mood}
+                  hitSlop={8}
+                  onPress={() => handleDotPress(idx)}
+                  style={[
+                    styles.moodDot,
+                    idx === stageIdx && { width: 20, backgroundColor: item.accent },
+                  ]}
+                />
+              ))}
+            </View>
           </View>
 
-          {/* Clean Structured Capability List */}
-          <View style={styles.capabilityCard}>
-            {AI_CAPABILITIES.map(({ title, detail, accent, bg, Icon }, idx) => (
-              <View
-                key={title}
-                style={[
-                  styles.capabilityRow,
-                  idx > 0 && styles.capabilityRowBorder,
-                ]}
-              >
-                <View style={[styles.capabilityIcon, { backgroundColor: bg }]}>
-                  <Icon size={15} color={accent} />
+          {/* Clean Structured Capability List (compact mode hides detail subline on very short screens) */}
+          {!isVeryCompact ? (
+            <View style={[styles.capabilityCard, isCompact && styles.capabilityCardCompact]}>
+              {AI_CAPABILITIES.map(({ title, detail, accent, bg, Icon }, idx) => (
+                <View
+                  key={title}
+                  style={[
+                    styles.capabilityRow,
+                    isCompact && styles.capabilityRowCompact,
+                    idx > 0 && styles.capabilityRowBorder,
+                  ]}
+                >
+                  <View style={[styles.capabilityIcon, isCompact && { width: 26, height: 26 }, { backgroundColor: bg }]}>
+                    <Icon size={isCompact ? 13 : 15} color={accent} />
+                  </View>
+                  <View style={styles.capabilityTextWrap}>
+                    <Text style={[styles.capabilityTitle, isCompact && { fontSize: 12 }]} numberOfLines={1}>
+                      {title}
+                    </Text>
+                    {!isCompact ? (
+                      <Text style={styles.capabilityDetail} numberOfLines={1}>
+                        {detail}
+                      </Text>
+                    ) : null}
+                  </View>
                 </View>
-                <View style={styles.capabilityTextWrap}>
-                  <Text style={styles.capabilityTitle}>{title}</Text>
-                  <Text style={styles.capabilityDetail}>{detail}</Text>
-                </View>
-              </View>
-            ))}
-          </View>
+              ))}
+            </View>
+          ) : null}
         </View>
       </SafeAreaView>
 
       {/* Static Grounded Action Sheet */}
       <View style={styles.sheet}>
-        <SafeAreaView edges={['bottom']} style={styles.sheetInner}>
-          <Text style={styles.headline}>
+        <SafeAreaView edges={['bottom']} style={[styles.sheetInner, isCompact && styles.sheetInnerCompact]}>
+          <Text style={[styles.headline, isCompact && { fontSize: 24, lineHeight: 30 }]}>
             Meet Nemo.{'\n'}
             <Text style={styles.headlineAccent}>Your money, decoded.</Text>
           </Text>
-          <Text style={styles.subtitle}>
+          <Text style={[styles.subtitle, isCompact && { fontSize: 13, lineHeight: 19, marginTop: 6 }]}>
             Understand where every paycheck goes, track live budgets, and chat naturally with an AI that knows your numbers.
           </Text>
 
-          <View style={styles.featureRow}>
+          <View style={[styles.featureRow, isCompact && { marginTop: 12, marginBottom: 14 }]}>
             <View style={styles.featureTile}>
               <View style={[styles.featureIcon, { backgroundColor: Colors.primarySoft }]}>
                 <Mic size={16} color={Colors.primary} />
@@ -248,14 +280,28 @@ export default function SplashWelcomeScreen() {
             </View>
           </Pressable>
 
-          <Pressable
-            style={styles.secondaryBtn}
-            onPress={() => router.push('/(auth)/login')}
-          >
-            <Text style={styles.secondaryBtnText}>
-              Already have an account? <Text style={styles.link}>Log in</Text>
-            </Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14, paddingVertical: 12 }}>
+            <Pressable onPress={() => router.push('/(auth)/login')} hitSlop={8}>
+              <Text style={styles.secondaryBtnText}>
+                Have an account? <Text style={styles.link}>Log in</Text>
+              </Text>
+            </Pressable>
+            <Text style={{ color: Colors.border, fontSize: 13 }}>|</Text>
+            <Pressable
+              hitSlop={8}
+              onPress={async () => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                try {
+                  const u = await useAuthStore.getState().login('demo@nemoai.app', 'nemo1234');
+                  router.replace(u.onboarding_completed ? '/(tabs)/home' : '/(onboarding)');
+                } catch {
+                  router.push('/(auth)/login');
+                }
+              }}
+            >
+              <Text style={styles.link}>Try Demo</Text>
+            </Pressable>
+          </View>
         </SafeAreaView>
       </View>
     </View>
@@ -270,6 +316,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 10,
+    marginBottom: 8,
+    zIndex: 10,
   },
   brandPill: {
     flexDirection: 'row',
@@ -305,21 +353,44 @@ const styles = StyleSheet.create({
 
   stage: {
     flex: 1,
+    minHeight: 0,
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+    paddingVertical: 8,
+    overflow: 'hidden',
+  },
+  stageCompact: {
+    paddingVertical: 4,
+    justifyContent: 'space-between',
+  },
+  heroCenter: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    width: '100%',
+    flexShrink: 1,
   },
   speechBubble: {
     backgroundColor: 'rgba(255,255,255,0.96)',
     paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingVertical: 8,
     borderRadius: Radius.full,
-    marginBottom: 4,
+    marginBottom: 6,
     position: 'relative',
-    maxWidth: '100%',
+    maxWidth: '94%',
     ...Shadow.card,
   },
-  speechText: { color: Colors.heroDark, fontSize: 13, fontWeight: '800' },
+  speechBubbleCompact: {
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    marginBottom: 4,
+  },
+  speechText: {
+    color: Colors.heroDark,
+    fontSize: 13,
+    fontWeight: '800',
+    textAlign: 'center',
+    flexShrink: 1,
+  },
   speechTail: {
     position: 'absolute',
     bottom: -5,
@@ -358,11 +429,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 4,
   },
+  capabilityCardCompact: {
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 2,
+  },
   capabilityRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingVertical: 10,
+  },
+  capabilityRowCompact: {
+    gap: 10,
+    paddingVertical: 6,
   },
   capabilityRowBorder: {
     borderTopWidth: 1,
@@ -405,6 +485,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     paddingTop: 24,
     paddingBottom: 14,
+  },
+  sheetInnerCompact: {
+    paddingTop: 18,
+    paddingBottom: 10,
   },
   headline: {
     fontSize: 28,

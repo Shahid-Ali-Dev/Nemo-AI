@@ -10,9 +10,9 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { Colors } from '../theme/tokens';
+import { useTheme } from '../theme/useTheme';
 
-function Bar({ delay, minH, maxH }: { delay: number; minH: number; maxH: number }) {
+function Bar({ delay, minH, maxH, color }: { delay: number; minH: number; maxH: number; color: string }) {
   const h = useSharedValue(minH);
 
   useEffect(() => {
@@ -33,17 +33,18 @@ function Bar({ delay, minH, maxH }: { delay: number; minH: number; maxH: number 
     height: h.value,
   }));
 
-  return <Animated.View style={[styles.bar, animStyle]} />;
+  return <Animated.View style={[styles.bar, { backgroundColor: color }, animStyle]} />;
 }
 
 export function VoiceWaveform() {
+  const { colors } = useTheme();
   return (
     <View style={styles.wrap}>
-      <Bar delay={0} minH={8} maxH={20} />
-      <Bar delay={110} minH={10} maxH={26} />
-      <Bar delay={220} minH={8} maxH={22} />
-      <Bar delay={90} minH={10} maxH={24} />
-      <Bar delay={180} minH={7} maxH={18} />
+      <Bar delay={0} minH={8} maxH={20} color={colors.accent} />
+      <Bar delay={110} minH={10} maxH={26} color={colors.accent} />
+      <Bar delay={220} minH={8} maxH={22} color={colors.accent} />
+      <Bar delay={90} minH={10} maxH={24} color={colors.accent} />
+      <Bar delay={180} minH={7} maxH={18} color={colors.accent} />
     </View>
   );
 }
@@ -58,6 +59,5 @@ const styles = StyleSheet.create({
   bar: {
     width: 3.5,
     borderRadius: 2,
-    backgroundColor: Colors.accent,
   },
 });

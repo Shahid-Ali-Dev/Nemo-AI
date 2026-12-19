@@ -32,6 +32,20 @@ export const LightColors = {
   tabBarBorder: '#E5EBF1',
   bannerTealBg: '#EAF7F6',
   bannerTealBorder: '#C7E9E6',
+  backdrop: 'rgba(8,18,36,0.56)',
+  backdropStrong: 'rgba(8,18,36,0.68)',
+  successBorder: '#A7F3D0',
+  warningBorder: '#FDE68A',
+  dangerBorder: '#FECACA',
+  indigoBorder: '#C7D2FE',
+  heroBg: '#0B2338',
+  heroBorder: 'rgba(255,255,255,0.08)',
+  onHero: '#FFFFFF',
+  onHeroMuted: '#CBD5E1',
+  onHeroSubtle: '#94A3B8',
+  heroTileBg: 'rgba(255,255,255,0.065)',
+  heroTileBorder: 'rgba(255,255,255,0.09)',
+  heroTrackBg: 'rgba(255,255,255,0.12)',
 } as const;
 
 export const DarkColors: { [K in keyof typeof LightColors]: string } = {
@@ -67,6 +81,20 @@ export const DarkColors: { [K in keyof typeof LightColors]: string } = {
   tabBarBorder: 'rgba(45,66,99,0.9)',
   bannerTealBg: 'rgba(14,165,164,0.14)',
   bannerTealBorder: 'rgba(45,212,191,0.28)',
+  backdrop: 'rgba(2,6,23,0.68)',
+  backdropStrong: 'rgba(2,6,23,0.78)',
+  successBorder: 'rgba(52,211,153,0.32)',
+  warningBorder: 'rgba(251,191,36,0.32)',
+  dangerBorder: 'rgba(248,113,113,0.32)',
+  indigoBorder: 'rgba(129,140,248,0.32)',
+  heroBg: '#0B1A30',
+  heroBorder: 'rgba(94,234,212,0.22)',
+  onHero: '#FFFFFF',
+  onHeroMuted: '#CBD5E1',
+  onHeroSubtle: '#94A3B8',
+  heroTileBg: 'rgba(255,255,255,0.06)',
+  heroTileBorder: 'rgba(255,255,255,0.09)',
+  heroTrackBg: 'rgba(255,255,255,0.12)',
 };
 
 export type ThemeColors = { [K in keyof typeof LightColors]: string };

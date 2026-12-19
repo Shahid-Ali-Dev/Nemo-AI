@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
     CLOUDINARY_URL: str = ""
+    GOOGLE_CLIENT_IDS: str = ""  # Comma-separated Web/Android/iOS OAuth client IDs
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),

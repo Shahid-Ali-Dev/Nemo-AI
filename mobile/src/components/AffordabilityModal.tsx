@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Sparkles, X } from 'lucide-react-native';
+import { MessageCircle, X } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from './NemoMascot';
 import { DashboardData } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
@@ -239,7 +239,7 @@ export function AffordabilityModal({
               style={[styles.ctaBtn, { backgroundColor: colors.primary }]}
               onPress={handleAsk}
             >
-              <Sparkles size={16} color={colors.onPrimary} />
+              <MessageCircle size={15} color={colors.onPrimary} />
               <Text style={[styles.ctaText, { color: colors.onPrimary }]}>Ask Nemo for Advice</Text>
             </Pressable>
           </ScrollView>
