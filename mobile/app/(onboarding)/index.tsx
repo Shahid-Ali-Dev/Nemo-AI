@@ -2,6 +2,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,49 +18,66 @@ import * as Haptics from 'expo-haptics';
 import {
   ArrowLeft,
   ArrowRight,
+  Briefcase,
   Check,
+  FileUp,
+  Keyboard,
   Mic,
+  PiggyBank,
   Square,
+  Target,
+  User as UserIcon,
   Volume2,
   VolumeX,
-  Keyboard,
+  Wallet,
 } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from '../../src/components/NemoMascot';
-import { API_BASE_URL, apiRequest } from '../../src/services/api';
+import { CategoryIcon } from '../../src/components/CategoryIcon';
+import { API_BASE_URL, apiRequest, appendFileToFormData } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { useOnboardingStore } from '../../src/store/onboardingStore';
-import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { useAuthStore } from '../../src/store/authStore';
+import { useAppPrefsStore } from '../../src/store/themeStore';
+import { useTheme } from '../../src/theme/useTheme';
+import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { formatCurrency, getCurrencySymbol } from '../../src/utils/format';
 
 const STEPS = [
   {
     title: 'About You',
     prompt: "Hi! I'm Nemo. Tell me your name, age range, and what you do for work.",
     hint: 'e.g., "I’m Rahul, 25, working full-time as a software engineer."',
+    Icon: UserIcon,
   },
   {
-    title: 'Monthly Income',
-    prompt: 'What is your monthly take-home income, main source, and how often are you paid?',
+    title: 'Income',
+    prompt: 'What is your monthly take-home income, main source, and pay frequency?',
     hint: 'e.g., "I make 65,000 a month from my salary plus 10,000 from freelance."',
+    Icon: Wallet,
   },
   {
-    title: 'Monthly Expenses',
-    prompt: 'Roughly how much goes toward rent, groceries, transport, and subscriptions each month?',
+    title: 'Expenses',
+    prompt: 'Roughly how much goes toward rent, groceries, transport, and bills each month?',
     hint: 'e.g., "Rent is 15,000, groceries 6,000, transport 3,000, subscriptions 1,500."',
+    Icon: Briefcase,
   },
   {
     title: 'Savings & Debt',
     prompt: 'How much do you currently have saved, and do you have any debt or monthly EMIs?',
     hint: 'e.g., "I have 80,000 saved and pay 5,000 a month on a student loan."',
+    Icon: PiggyBank,
   },
   {
-    title: 'Goals & Challenges',
-    prompt: 'What is your top money goal right now, and what feels hardest about managing money?',
+    title: 'Goals',
+    prompt: 'What is your top money goal right now, and what feels hardest about money?',
     hint: 'e.g., "I want to build savings, but I keep spending more than planned."',
+    Icon: Target,
   },
 ];
 
 const AGE_RANGES = ['18-24', '25-34', '35-44', '45-54', '55+'];
 const EMPLOYMENT = ['Full-time', 'Part-time', 'Freelance', 'Business', 'Student', 'Unemployed'];
+const INCOME_SOURCES = ['Salary', 'Freelance', 'Business', 'Investments', 'Scholarship', 'Other'];
 const PAY_FREQ = ['monthly', 'biweekly', 'weekly', 'irregular'];
 const GOALS = [
   'Build savings',
@@ -75,20 +94,30 @@ const CHALLENGES = [
   'Difficulty managing expenses',
   'Not having a clear financial plan',
 ];
-const EXPENSE_KEYS: { key: keyof ReturnType<typeof useOnboardingStore.getState>['draft']['estimated_expenses']; label: string }[] = [
-  { key: 'housing', label: 'Rent / Housing' },
-  { key: 'groceries', label: 'Groceries' },
-  { key: 'transportation', label: 'Transportation' },
-  { key: 'utilities', label: 'Utilities & Bills' },
-  { key: 'shopping', label: 'Shopping' },
-  { key: 'entertainment', label: 'Entertainment' },
-  { key: 'subscriptions', label: 'Subscriptions' },
-  { key: 'healthcare', label: 'Healthcare' },
-  { key: 'other', label: 'Other' },
+const EXPENSE_KEYS: {
+  key: keyof ReturnType<typeof useOnboardingStore.getState>['draft']['estimated_expenses'];
+  label: string;
+  iconCat: string;
+}[] = [
+  { key: 'housing', label: 'Rent / Housing', iconCat: 'Housing' },
+  { key: 'groceries', label: 'Groceries', iconCat: 'Groceries' },
+  { key: 'transportation', label: 'Transportation', iconCat: 'Transportation' },
+  { key: 'utilities', label: 'Utilities & Bills', iconCat: 'Utilities & Bills' },
+  { key: 'shopping', label: 'Shopping', iconCat: 'Shopping' },
+  { key: 'entertainment', label: 'Entertainment', iconCat: 'Entertainment' },
+  { key: 'subscriptions', label: 'Subscriptions', iconCat: 'Subscriptions' },
+  { key: 'healthcare', label: 'Healthcare', iconCat: 'Healthcare' },
+  { key: 'other', label: 'Other', iconCat: 'Other' },
 ];
 
 export default function OnboardingFlowScreen() {
   const router = useRouter();
+  const { colors, isDark } = useTheme();
+  const nemoVoice = useAppPrefsStore((s) => s.nemoVoice);
+  const user = useAuthStore((s) => s.user);
+  const currency = user?.currency || 'INR';
+  const symbol = getCurrencySymbol(currency);
+
   const {
     step,
     mode,
@@ -109,10 +138,42 @@ export default function OnboardingFlowScreen() {
   const [lastTranscript, setLastTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const spokenStepRef = useRef<number | null>(null);
+  const hydratedProfileRef = useRef(false);
+
+  // Hydrate saved profile when returning from Settings
+  useEffect(() => {
+    if (!user || hydratedProfileRef.current) return;
+    hydratedProfileRef.current = true;
+    apiRequest<{ profile: Record<string, any> | null }>('/api/onboarding/profile')
+      .then((res) => {
+        if (!res.profile) return;
+        const p = res.profile;
+        patchDraft({
+          full_name: user.full_name || '',
+          age_range: p.age_range || '',
+          employment_status: p.employment_status || '',
+          occupation: p.occupation || '',
+          monthly_income: Number(p.monthly_income || 0),
+          primary_income_source: p.primary_income_source || 'Salary',
+          additional_income: Number(p.additional_income || 0),
+          pay_frequency: p.pay_frequency || 'monthly',
+          estimated_expenses: {
+            ...draft.estimated_expenses,
+            ...(p.estimated_expenses || {}),
+          },
+          current_savings: Number(p.current_savings || 0),
+          existing_debt: Number(p.existing_debt || 0),
+          monthly_debt_repayment: Number(p.monthly_debt_repayment || 0),
+          other_commitments: Number(p.other_commitments || 0),
+          financial_goals: Array.isArray(p.financial_goals) ? p.financial_goals : [],
+          financial_challenges: Array.isArray(p.financial_challenges) ? p.financial_challenges : [],
+        });
+      })
+      .catch(() => {});
+  }, [user]);
 
   const currentStep = STEPS[step];
 
-  // Speak Nemo's question when entering a new step in Voice mode
   useEffect(() => {
     setNemoSpeech(STEPS[step].prompt);
     setLastTranscript('');
@@ -123,7 +184,7 @@ export default function OnboardingFlowScreen() {
       spokenStepRef.current = step;
       apiRequest<{ audio_base64: string | null }>('/api/voice/tts', {
         method: 'POST',
-        body: JSON.stringify({ text: STEPS[step].prompt }),
+        body: JSON.stringify({ text: STEPS[step].prompt, voice: nemoVoice }),
       })
         .then((res) => playNemoAudio(res.audio_base64, STEPS[step].prompt))
         .catch(() => playNemoAudio(null, STEPS[step].prompt));
@@ -131,7 +192,7 @@ export default function OnboardingFlowScreen() {
     return () => {
       stopNemoSpeech();
     };
-  }, [step, mode]);
+  }, [step, mode, nemoVoice]);
 
   const startRecording = async () => {
     try {
@@ -146,7 +207,7 @@ export default function OnboardingFlowScreen() {
       const { recording: rec } = await Audio.Recording.createAsync(
         Audio.RecordingOptionsPresets.HIGH_QUALITY
       );
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       setRecording(rec);
       setMood('listening');
     } catch {
@@ -158,7 +219,7 @@ export default function OnboardingFlowScreen() {
     if (!recording) return;
     setProcessing(true);
     setMood('thinking');
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
       await recording.stopAndUnloadAsync();
@@ -169,11 +230,7 @@ export default function OnboardingFlowScreen() {
       const form = new FormData();
       form.append('step_index', String(step));
       form.append('current_draft', JSON.stringify(draft));
-      form.append('audio', {
-        uri,
-        name: 'onboarding.m4a',
-        type: 'audio/m4a',
-      } as any);
+      await appendFileToFormData(form, 'audio', { uri, name: 'onboarding.m4a', type: 'audio/m4a' });
 
       const response = await fetch(`${API_BASE_URL}/api/onboarding/voice-step`, {
         method: 'POST',
@@ -199,7 +256,7 @@ export default function OnboardingFlowScreen() {
   };
 
   const toggleMulti = (field: 'financial_goals' | 'financial_challenges', item: string) => {
-    Haptics.selectionAsync();
+    Haptics.selectionAsync().catch(() => {});
     const list = draft[field];
     patchDraft({
       [field]: list.includes(item) ? list.filter((i) => i !== item) : [...list, item],
@@ -208,18 +265,27 @@ export default function OnboardingFlowScreen() {
 
   const handleNext = () => {
     stopNemoSpeech();
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (step < STEPS.length - 1) {
-      setStep(step + 1);
-    } else {
-      router.push('/(onboarding)/statement');
-    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (step < STEPS.length - 1) setStep(step + 1);
+    else router.push('/(onboarding)/statement');
   };
 
   const handleBack = () => {
     stopNemoSpeech();
     if (step > 0) setStep(step - 1);
     else router.back();
+  };
+
+  const totalEstExpenses = Object.values(draft.estimated_expenses).reduce((s, v) => s + (v || 0), 0);
+  const totalEstIncome = (draft.monthly_income || 0) + (draft.additional_income || 0);
+  const estSurplus = totalEstIncome - totalEstExpenses;
+
+  const isStepFilled = (idx: number) => {
+    if (idx === 0) return Boolean(draft.full_name);
+    if (idx === 1) return draft.monthly_income > 0;
+    if (idx === 2) return totalEstExpenses > 0;
+    if (idx === 3) return draft.current_savings > 0 || draft.existing_debt > 0;
+    return draft.financial_goals.length > 0;
   };
 
   const renderCapturedSummaryChips = () => {
@@ -230,34 +296,38 @@ export default function OnboardingFlowScreen() {
       if (draft.employment_status) chips.push(draft.employment_status);
       if (draft.occupation) chips.push(draft.occupation);
     } else if (step === 1) {
-      if (draft.monthly_income > 0) chips.push(`Income: ₹${draft.monthly_income.toLocaleString()}`);
+      if (draft.monthly_income > 0) chips.push(`Income: ${formatCurrency(draft.monthly_income, currency)}`);
       if (draft.primary_income_source) chips.push(draft.primary_income_source);
-      if (draft.additional_income > 0) chips.push(`Extra: ₹${draft.additional_income.toLocaleString()}`);
+      if (draft.additional_income > 0) chips.push(`Extra: ${formatCurrency(draft.additional_income, currency)}`);
       if (draft.pay_frequency) chips.push(`Paid ${draft.pay_frequency}`);
     } else if (step === 2) {
       Object.entries(draft.estimated_expenses).forEach(([k, v]) => {
-        if (v > 0) chips.push(`${k}: ₹${v.toLocaleString()}`);
+        if (v > 0) chips.push(`${k}: ${formatCurrency(v, currency)}`);
       });
     } else if (step === 3) {
-      if (draft.current_savings > 0) chips.push(`Savings: ₹${draft.current_savings.toLocaleString()}`);
-      if (draft.existing_debt > 0) chips.push(`Debt: ₹${draft.existing_debt.toLocaleString()}`);
-      if (draft.monthly_debt_repayment > 0) chips.push(`EMI: ₹${draft.monthly_debt_repayment.toLocaleString()}/mo`);
-    } else if (step === 4) {
-      draft.financial_goals.forEach((g) => chips.push(`Goal: ${g}`));
-      draft.financial_challenges.forEach((c) => chips.push(`Challenge: ${c}`));
+      if (draft.current_savings > 0) chips.push(`Savings: ${formatCurrency(draft.current_savings, currency)}`);
+      if (draft.existing_debt > 0) chips.push(`Debt: ${formatCurrency(draft.existing_debt, currency)}`);
+      if (draft.monthly_debt_repayment > 0) chips.push(`EMI: ${formatCurrency(draft.monthly_debt_repayment, currency)}/mo`);
+    } else {
+      draft.financial_goals.forEach((g) => chips.push(g));
+      draft.financial_challenges.forEach((c) => chips.push(c));
     }
 
     if (chips.length === 0) return null;
     return (
-      <View style={styles.capturedBox}>
-        <View style={styles.capturedHeader}>
-          <Text style={styles.capturedTitle}>Captured by Nemo (tap Manual to tweak)</Text>
-        </View>
+      <View style={[styles.capturedBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <Text style={[styles.capturedTitle, { color: colors.textSecondary }]}>
+          Captured by Nemo (tap chip to edit manually)
+        </Text>
         <View style={styles.chipWrap}>
           {chips.map((label) => (
-            <Pressable key={label} style={styles.capturedChip} onPress={() => setMode('manual')}>
-              <Check size={13} color={Colors.primary} />
-              <Text style={styles.capturedChipText}>{label}</Text>
+            <Pressable
+              key={label}
+              style={[styles.capturedChip, { backgroundColor: colors.primarySoft }]}
+              onPress={() => setMode('manual')}
+            >
+              <Check size={12} color={colors.primary} />
+              <Text style={[styles.capturedChipText, { color: colors.heroDark }]}>{label}</Text>
             </Pressable>
           ))}
         </View>
@@ -265,94 +335,139 @@ export default function OnboardingFlowScreen() {
     );
   };
 
+  const renderSelectChip = (label: string, active: boolean, onPress: () => void) => (
+    <Pressable
+      key={label}
+      style={[
+        styles.selectChip,
+        {
+          backgroundColor: active ? colors.primary : colors.bg,
+          borderColor: active ? colors.primary : colors.border,
+        },
+      ]}
+      onPress={() => {
+        Haptics.selectionAsync().catch(() => {});
+        onPress();
+      }}
+    >
+      <Text style={[styles.selectChipText, { color: active ? colors.onPrimary : colors.text }]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+
   const renderManualForm = () => {
     if (step === 0) {
       return (
-        <View style={styles.formBlock}>
-          <Text style={styles.label}>Your Name</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. Shahid Ali"
-            placeholderTextColor={Colors.textMuted}
-            value={draft.full_name}
-            onChangeText={(v) => patchDraft({ full_name: v })}
-          />
-          <Text style={styles.label}>Age Range</Text>
-          <View style={styles.chipWrap}>
-            {AGE_RANGES.map((a) => (
-              <Pressable
-                key={a}
-                style={[styles.selectChip, draft.age_range === a && styles.selectChipActive]}
-                onPress={() => patchDraft({ age_range: a })}
-              >
-                <Text style={[styles.selectChipText, draft.age_range === a && styles.selectChipTextActive]}>{a}</Text>
-              </Pressable>
-            ))}
+        <View style={{ gap: 12 }}>
+          {/* Fast-track Bank PDF Auto-fill Banner */}
+          <Pressable
+            style={[styles.fastTrackCard, { backgroundColor: colors.bannerTealBg, borderColor: colors.bannerTealBorder }]}
+            onPress={() => {
+              stopNemoSpeech();
+              router.push('/(onboarding)/statement');
+            }}
+          >
+            <View style={[styles.fastTrackIcon, { backgroundColor: colors.primary }]}>
+              <FileUp size={17} color={colors.onPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.fastTrackTitle, { color: colors.heroDark }]}>
+                Fast-track: Auto-fill from Bank PDF
+              </Text>
+              <Text style={[styles.fastTrackSub, { color: colors.textSecondary }]}>
+                Let AI extract & estimate income/expenses — you verify before saving.
+              </Text>
+            </View>
+            <ArrowRight size={16} color={colors.primary} />
+          </Pressable>
+
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Full Name</Text>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              placeholder="e.g. Rahul Sharma"
+              placeholderTextColor={colors.textMuted}
+              value={draft.full_name}
+              onChangeText={(v) => patchDraft({ full_name: v })}
+            />
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Age Range</Text>
+            <View style={styles.chipWrap}>
+              {AGE_RANGES.map((a) =>
+                renderSelectChip(a, draft.age_range === a, () => patchDraft({ age_range: a }))
+              )}
+            </View>
           </View>
-          <Text style={styles.label}>Employment Status</Text>
-          <View style={styles.chipWrap}>
-            {EMPLOYMENT.map((e) => (
-              <Pressable
-                key={e}
-                style={[styles.selectChip, draft.employment_status === e && styles.selectChipActive]}
-                onPress={() => patchDraft({ employment_status: e })}
-              >
-                <Text style={[styles.selectChipText, draft.employment_status === e && styles.selectChipTextActive]}>{e}</Text>
-              </Pressable>
-            ))}
+
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Employment Status</Text>
+            <View style={styles.chipWrap}>
+              {EMPLOYMENT.map((e) =>
+                renderSelectChip(e, draft.employment_status === e, () => patchDraft({ employment_status: e }))
+              )}
+            </View>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Occupation (optional)</Text>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              placeholder="e.g. Software Developer"
+              placeholderTextColor={colors.textMuted}
+              value={draft.occupation}
+              onChangeText={(v) => patchDraft({ occupation: v })}
+            />
           </View>
-          <Text style={styles.label}>Occupation (optional)</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. Software Developer"
-            placeholderTextColor={Colors.textMuted}
-            value={draft.occupation}
-            onChangeText={(v) => patchDraft({ occupation: v })}
-          />
         </View>
       );
     }
 
     if (step === 1) {
       return (
-        <View style={styles.formBlock}>
-          <Text style={styles.label}>Monthly Take-Home Income (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="e.g. 65000"
-            placeholderTextColor={Colors.textMuted}
-            value={draft.monthly_income ? String(draft.monthly_income) : ''}
-            onChangeText={(v) => patchDraft({ monthly_income: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
-          <Text style={styles.label}>Primary Income Source</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Salary, Freelance, Business..."
-            placeholderTextColor={Colors.textMuted}
-            value={draft.primary_income_source}
-            onChangeText={(v) => patchDraft({ primary_income_source: v })}
-          />
-          <Text style={styles.label}>Additional Monthly Income (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="0"
-            placeholderTextColor={Colors.textMuted}
-            value={draft.additional_income ? String(draft.additional_income) : ''}
-            onChangeText={(v) => patchDraft({ additional_income: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
-          <Text style={styles.label}>Pay Frequency</Text>
-          <View style={styles.chipWrap}>
-            {PAY_FREQ.map((f) => (
-              <Pressable
-                key={f}
-                style={[styles.selectChip, draft.pay_frequency === f && styles.selectChipActive]}
-                onPress={() => patchDraft({ pay_frequency: f })}
-              >
-                <Text style={[styles.selectChipText, draft.pay_frequency === f && styles.selectChipTextActive]}>{f}</Text>
-              </Pressable>
-            ))}
+        <View style={{ gap: 12 }}>
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Monthly Take-Home Income</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.primary }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInputBig, { color: colors.heroDark }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.monthly_income ? String(draft.monthly_income) : ''}
+                onChangeText={(v) => patchDraft({ monthly_income: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
+              />
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Additional Monthly Income (optional)</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.textMuted }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInput, { color: colors.text }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.additional_income ? String(draft.additional_income) : ''}
+                onChangeText={(v) => patchDraft({ additional_income: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
+              />
+            </View>
+          </View>
+
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Primary Income Source</Text>
+            <View style={styles.chipWrap}>
+              {INCOME_SOURCES.map((src) =>
+                renderSelectChip(src, draft.primary_income_source === src, () =>
+                  patchDraft({ primary_income_source: src })
+                )
+              )}
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Pay Frequency</Text>
+            <View style={styles.chipWrap}>
+              {PAY_FREQ.map((f) =>
+                renderSelectChip(f.charAt(0).toUpperCase() + f.slice(1), draft.pay_frequency === f, () =>
+                  patchDraft({ pay_frequency: f })
+                )
+              )}
+            </View>
           </View>
         </View>
       );
@@ -360,199 +475,333 @@ export default function OnboardingFlowScreen() {
 
     if (step === 2) {
       return (
-        <View style={styles.formBlock}>
-          <Text style={styles.helperNote}>Rough monthly estimates are fine — you can also upload a bank PDF next.</Text>
-          {EXPENSE_KEYS.map(({ key, label }) => (
-            <View key={key} style={styles.expenseRow}>
-              <Text style={styles.expenseLabel}>{label}</Text>
-              <TextInput
-                style={styles.expenseInput}
-                keyboardType="numeric"
-                placeholder="₹0"
-                placeholderTextColor={Colors.textMuted}
-                value={draft.estimated_expenses[key] ? String(draft.estimated_expenses[key]) : ''}
-                onChangeText={(v) =>
-                  patchExpenses({ [key]: Number(v.replace(/[^0-9.]/g, '')) || 0 })
-                }
-              />
+        <View style={{ gap: 10 }}>
+          {/* Live Expense Total vs Income Pill */}
+          <View style={[styles.liveCalcBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.liveCalcLabel, { color: colors.textMuted }]}>EST. EXPENSES</Text>
+              <Text style={[styles.liveCalcVal, { color: colors.heroDark }]}>
+                {formatCurrency(totalEstExpenses, currency)}
+              </Text>
             </View>
-          ))}
+            {totalEstIncome > 0 ? (
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={[styles.liveCalcLabel, { color: colors.textMuted }]}>EST. LEFT OVER</Text>
+                <Text style={[styles.liveCalcVal, { color: estSurplus >= 0 ? colors.success : colors.danger }]}>
+                  {formatCurrency(estSurplus, currency, { showSign: true })}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border, gap: 0, paddingVertical: 6 }]}>
+            {EXPENSE_KEYS.map(({ key, label, iconCat }, idx) => (
+              <View
+                key={key}
+                style={[
+                  styles.expenseRow,
+                  idx > 0 && { borderTopWidth: 1, borderTopColor: colors.surfaceMuted },
+                ]}
+              >
+                <CategoryIcon category={iconCat} size={36} iconSize={16} />
+                <Text style={[styles.expenseLabel, { color: colors.heroDark }]}>{label}</Text>
+                <View style={[styles.expenseAmtWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+                  <Text style={[styles.expenseSym, { color: colors.textMuted }]}>{symbol}</Text>
+                  <TextInput
+                    style={[styles.expenseInput, { color: colors.heroDark }]}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    placeholderTextColor={colors.textMuted}
+                    value={draft.estimated_expenses[key] ? String(draft.estimated_expenses[key]) : ''}
+                    onChangeText={(v) =>
+                      patchExpenses({ [key]: Number(v.replace(/[^0-9.]/g, '')) || 0 })
+                    }
+                  />
+                </View>
+              </View>
+            ))}
+          </View>
         </View>
       );
     }
 
     if (step === 3) {
       return (
-        <View style={styles.formBlock}>
-          <Text style={styles.label}>Current Total Savings (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="e.g. 100000"
-            value={draft.current_savings ? String(draft.current_savings) : ''}
-            onChangeText={(v) => patchDraft({ current_savings: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
-          <Text style={styles.label}>Total Existing Debt (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="0"
-            value={draft.existing_debt ? String(draft.existing_debt) : ''}
-            onChangeText={(v) => patchDraft({ existing_debt: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
-          <Text style={styles.label}>Monthly Debt Repayments / EMIs (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="0"
-            value={draft.monthly_debt_repayment ? String(draft.monthly_debt_repayment) : ''}
-            onChangeText={(v) => patchDraft({ monthly_debt_repayment: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
-          <Text style={styles.label}>Other Monthly Commitments (₹)</Text>
-          <TextInput
-            style={styles.input}
-            keyboardType="numeric"
-            placeholder="0"
-            value={draft.other_commitments ? String(draft.other_commitments) : ''}
-            onChangeText={(v) => patchDraft({ other_commitments: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
-          />
+        <View style={{ gap: 12 }}>
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Current Total Savings</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.success }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInputBig, { color: colors.heroDark }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.current_savings ? String(draft.current_savings) : ''}
+                onChangeText={(v) => patchDraft({ current_savings: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
+              />
+            </View>
+          </View>
+
+          <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Total Existing Debt (optional)</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.textMuted }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInput, { color: colors.text }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.existing_debt ? String(draft.existing_debt) : ''}
+                onChangeText={(v) => patchDraft({ existing_debt: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
+              />
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Monthly Debt Repayments / EMIs</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.textMuted }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInput, { color: colors.text }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.monthly_debt_repayment ? String(draft.monthly_debt_repayment) : ''}
+                onChangeText={(v) =>
+                  patchDraft({ monthly_debt_repayment: Number(v.replace(/[^0-9.]/g, '')) || 0 })
+                }
+              />
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Other Monthly Commitments</Text>
+            <View style={[styles.moneyInputWrap, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <Text style={[styles.moneyPrefix, { color: colors.textMuted }]}>{symbol}</Text>
+              <TextInput
+                style={[styles.moneyInput, { color: colors.text }]}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                value={draft.other_commitments ? String(draft.other_commitments) : ''}
+                onChangeText={(v) => patchDraft({ other_commitments: Number(v.replace(/[^0-9.]/g, '')) || 0 })}
+              />
+            </View>
+          </View>
         </View>
       );
     }
 
     return (
-      <View style={styles.formBlock}>
-        <Text style={styles.label}>Financial Goals (select all that apply)</Text>
-        <View style={styles.chipWrap}>
-          {GOALS.map((g) => {
-            const active = draft.financial_goals.includes(g);
-            return (
-              <Pressable
-                key={g}
-                style={[styles.selectChip, active && styles.selectChipActive]}
-                onPress={() => toggleMulti('financial_goals', g)}
-              >
-                <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>{g}</Text>
-              </Pressable>
-            );
-          })}
+      <View style={{ gap: 12 }}>
+        <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>Financial Goals (pick all that apply)</Text>
+          <View style={styles.chipWrap}>
+            {GOALS.map((g) =>
+              renderSelectChip(g, draft.financial_goals.includes(g), () =>
+                toggleMulti('financial_goals', g)
+              )
+            )}
+          </View>
         </View>
 
-        <Text style={[styles.label, { marginTop: 12 }]}>Current Challenges</Text>
-        <View style={styles.chipWrap}>
-          {CHALLENGES.map((c) => {
-            const active = draft.financial_challenges.includes(c);
-            return (
-              <Pressable
-                key={c}
-                style={[styles.selectChip, active && styles.selectChipActive]}
-                onPress={() => toggleMulti('financial_challenges', c)}
-              >
-                <Text style={[styles.selectChipText, active && styles.selectChipTextActive]}>{c}</Text>
-              </Pressable>
-            );
-          })}
+        <View style={[styles.formCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>Current Challenges</Text>
+          <View style={styles.chipWrap}>
+            {CHALLENGES.map((c) =>
+              renderSelectChip(c, draft.financial_challenges.includes(c), () =>
+                toggleMulti('financial_challenges', c)
+              )
+            )}
+          </View>
         </View>
       </View>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]}>
       {/* Header + Progress */}
       <View style={styles.header}>
-        <Pressable onPress={handleBack} style={styles.iconBtn}>
-          <ArrowLeft size={20} color={Colors.text} />
+        <Pressable
+          onPress={handleBack}
+          style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
+          <ArrowLeft size={20} color={colors.heroDark} />
         </Pressable>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${((step + 1) / (STEPS.length + 1)) * 100}%` }]} />
+        <View style={[styles.progressTrack, { backgroundColor: colors.surfaceMuted }]}>
+          <View
+            style={[
+              styles.progressFill,
+              { width: `${((step + 1) / (STEPS.length + 1)) * 100}%`, backgroundColor: colors.primary },
+            ]}
+          />
         </View>
-        <Pressable onPress={toggleMute} style={styles.iconBtn}>
-          {voiceMuted ? <VolumeX size={20} color={Colors.textMuted} /> : <Volume2 size={20} color={Colors.primary} />}
+        <Pressable
+          onPress={toggleMute}
+          style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
+          {voiceMuted ? (
+            <VolumeX size={20} color={colors.textMuted} />
+          ) : (
+            <Volume2 size={20} color={colors.primary} />
+          )}
         </Pressable>
       </View>
 
-      {/* Voice vs Manual Switcher */}
-      <View style={styles.modeSwitchWrap}>
+      {/* Clickable Step Pills with Done Checkmarks */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ maxHeight: 38, marginTop: 10 }}
+        contentContainerStyle={{ paddingHorizontal: Spacing.lg, gap: 6, alignItems: 'center' }}
+      >
+        {STEPS.map((s, idx) => {
+          const active = idx === step;
+          const done = isStepFilled(idx);
+          return (
+            <Pressable
+              key={s.title}
+              onPress={() => {
+                stopNemoSpeech();
+                Haptics.selectionAsync().catch(() => {});
+                setStep(idx);
+              }}
+              style={[
+                styles.stepChip,
+                {
+                  backgroundColor: active ? colors.primary : colors.surface,
+                  borderColor: active ? colors.primary : done ? colors.bannerTealBorder : colors.border,
+                },
+              ]}
+            >
+              {done && !active ? <Check size={11} color={colors.success} /> : null}
+              <Text
+                style={[
+                  styles.stepChipText,
+                  { color: active ? colors.onPrimary : colors.textSecondary },
+                ]}
+              >
+                {idx + 1}. {s.title}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Voice vs Manual Mode Switcher (Cohesive Teal) */}
+      <View style={[styles.modeSwitchWrap, { backgroundColor: colors.surfaceMuted }]}>
         <Pressable
-          style={[styles.modePill, mode === 'voice' && styles.modePillActive]}
+          style={[styles.modePill, mode === 'voice' && { backgroundColor: colors.primary }]}
           onPress={() => setMode('voice')}
         >
-          <Mic size={15} color={mode === 'voice' ? '#FFF' : Colors.textSecondary} />
-          <Text style={[styles.modeText, mode === 'voice' && styles.modeTextActive]}>Voice with Nemo</Text>
+          <Mic size={15} color={mode === 'voice' ? colors.onPrimary : colors.textSecondary} />
+          <Text style={[styles.modeText, { color: mode === 'voice' ? colors.onPrimary : colors.textSecondary }]}>
+            Voice with Nemo
+          </Text>
         </Pressable>
         <Pressable
-          style={[styles.modePill, mode === 'manual' && styles.modePillActive]}
+          style={[styles.modePill, mode === 'manual' && { backgroundColor: colors.primary }]}
           onPress={() => {
             stopNemoSpeech();
             setMode('manual');
           }}
         >
-          <Keyboard size={15} color={mode === 'manual' ? '#FFF' : Colors.textSecondary} />
-          <Text style={[styles.modeText, mode === 'manual' && styles.modeTextActive]}>Manual Entry</Text>
+          <Keyboard size={15} color={mode === 'manual' ? colors.onPrimary : colors.textSecondary} />
+          <Text style={[styles.modeText, { color: mode === 'manual' ? colors.onPrimary : colors.textSecondary }]}>
+            Manual Entry
+          </Text>
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollBody} showsVerticalScrollIndicator={false}>
-        <Text style={styles.stepEyebrow}>
-          STEP {step + 1} OF {STEPS.length + 1} · {currentStep.title.toUpperCase()}
-        </Text>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollBody}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Text style={[styles.stepEyebrow, { color: colors.primary }]}>
+            STEP {step + 1} OF {STEPS.length + 1} · {currentStep.title.toUpperCase()}
+          </Text>
 
-        {mode === 'voice' ? (
-          <View style={styles.voiceStage}>
-            <NemoMascot mood={mood} size={136} showPulse={Boolean(recording) || processing} />
+          {mode === 'voice' ? (
+            <View style={styles.voiceStage}>
+              <NemoMascot
+                mood={mood}
+                size={152}
+                showPulse={Boolean(recording) || processing}
+                showShadow
+                showEffects
+                darkSurface={isDark}
+                interactive
+              />
 
-            <View style={styles.speechBubble}>
-              <Text style={styles.speechText}>{nemoSpeech}</Text>
-            </View>
+              <View style={[styles.speechBubble, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.speechText, { color: colors.heroDark }]}>{nemoSpeech}</Text>
+              </View>
 
-            {lastTranscript ? (
-              <Text style={styles.transcriptText}>You said: "{lastTranscript}"</Text>
-            ) : (
-              <Text style={styles.hintText}>{currentStep.hint}</Text>
-            )}
-
-            {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
-
-            {/* Tap-to-Speak / Tap-to-Stop Orb */}
-            <Pressable
-              style={[
-                styles.micOrb,
-                recording && styles.micOrbRecording,
-                processing && { opacity: 0.7 },
-              ]}
-              disabled={processing}
-              onPress={recording ? stopAndProcessRecording : startRecording}
-            >
-              {processing ? (
-                <ActivityIndicator color="#FFF" size="large" />
-              ) : recording ? (
-                <Square color="#FFF" size={26} fill="#FFF" />
+              {lastTranscript ? (
+                <Text style={[styles.transcriptText, { color: colors.textSecondary }]}>
+                  You said: "{lastTranscript}"
+                </Text>
               ) : (
-                <Mic color="#FFF" size={30} />
+                <Text style={[styles.hintText, { color: colors.textMuted }]}>{currentStep.hint}</Text>
               )}
-            </Pressable>
-            <Text style={styles.micCaption}>
-              {processing ? 'Nemo is organizing your answer...' : recording ? 'Tap to finish speaking' : 'Tap to answer by voice'}
-            </Text>
 
-            {renderCapturedSummaryChips()}
-          </View>
-        ) : (
-          <View>
-            <Text style={styles.manualTitle}>{currentStep.prompt}</Text>
-            {renderManualForm()}
-          </View>
-        )}
-      </ScrollView>
+              {errorMsg ? (
+                <Text style={[styles.errorText, { color: colors.danger, backgroundColor: colors.dangerSoft }]}>
+                  {errorMsg}
+                </Text>
+              ) : null}
 
-      {/* Bottom Bar */}
-      <View style={styles.footer}>
-        <Pressable style={styles.nextBtn} onPress={handleNext}>
-          <Text style={styles.nextBtnText}>
+              <Pressable
+                style={[
+                  styles.micOrb,
+                  { backgroundColor: recording ? colors.accent : colors.primary },
+                  processing && { opacity: 0.7 },
+                ]}
+                disabled={processing}
+                onPress={recording ? stopAndProcessRecording : startRecording}
+              >
+                {processing ? (
+                  <ActivityIndicator color={colors.onPrimary} size="large" />
+                ) : recording ? (
+                  <Square color="#FFF" size={26} fill="#FFF" />
+                ) : (
+                  <Mic color={colors.onPrimary} size={30} />
+                )}
+              </Pressable>
+              <Text style={[styles.micCaption, { color: colors.textSecondary }]}>
+                {processing
+                  ? 'Nemo is organizing your answer...'
+                  : recording
+                  ? 'Tap to finish speaking'
+                  : 'Tap to answer by voice'}
+              </Text>
+
+              {renderCapturedSummaryChips()}
+            </View>
+          ) : (
+            <View>
+              <Text style={[styles.manualTitle, { color: colors.heroDark }]}>
+                {currentStep.prompt}
+              </Text>
+              {renderManualForm()}
+            </View>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* Bottom Action Bar (Cohesive Teal) */}
+      <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.surface }]}>
+        <Pressable
+          style={[styles.nextBtn, { backgroundColor: colors.primary }]}
+          onPress={handleNext}
+        >
+          <Text style={[styles.nextBtnText, { color: colors.onPrimary }]}>
             {step === STEPS.length - 1 ? 'Next: Bank Statement (Optional)' : 'Continue'}
           </Text>
-          <ArrowRight size={18} color="#FFF" />
+          <ArrowRight size={18} color={colors.onPrimary} />
         </Pressable>
       </View>
     </SafeAreaView>
@@ -560,46 +809,105 @@ export default function OnboardingFlowScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: Colors.bg },
+  container: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.md, paddingTop: 8, gap: 12 },
-  iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: Colors.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Colors.border },
-  progressTrack: { flex: 1, height: 6, backgroundColor: Colors.surfaceMuted, borderRadius: 4, overflow: 'hidden' },
-  progressFill: { height: '100%', backgroundColor: Colors.primary, borderRadius: 4 },
-  modeSwitchWrap: { flexDirection: 'row', backgroundColor: Colors.surfaceMuted, marginHorizontal: Spacing.lg, marginTop: 14, padding: 4, borderRadius: Radius.full },
-  modePill: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: Radius.full },
-  modePillActive: { backgroundColor: Colors.heroDark },
-  modeText: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary },
-  modeTextActive: { color: '#FFF' },
+  iconBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  progressTrack: { flex: 1, height: 6, borderRadius: 4, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 4 },
+  stepChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  stepChipText: { fontSize: 11.5, fontWeight: '700' },
+  modeSwitchWrap: { flexDirection: 'row', marginHorizontal: Spacing.lg, marginTop: 12, padding: 4, borderRadius: Radius.full },
+  modePill: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9.5, borderRadius: Radius.full },
+  modeText: { fontSize: 13, fontWeight: '800' },
   scrollBody: { padding: Spacing.lg, paddingBottom: 32 },
-  stepEyebrow: { fontSize: 11, fontWeight: '800', color: Colors.primary, letterSpacing: 1, marginBottom: 10 },
+  stepEyebrow: { fontSize: 11, fontWeight: '800', letterSpacing: 1, marginBottom: 8 },
   voiceStage: { alignItems: 'center', marginTop: 6 },
-  speechBubble: { backgroundColor: Colors.surface, padding: 16, borderRadius: Radius.lg, borderWidth: 1, borderColor: Colors.border, marginTop: 14, width: '100%', ...Shadow.card },
-  speechText: { fontSize: 16, lineHeight: 23, color: Colors.text, fontWeight: '600', textAlign: 'center' },
-  hintText: { fontSize: 13, color: Colors.textMuted, textAlign: 'center', marginTop: 10, paddingHorizontal: 12 },
-  transcriptText: { fontSize: 13, color: Colors.textSecondary, fontStyle: 'italic', marginTop: 10, textAlign: 'center' },
-  micOrb: { width: 78, height: 78, borderRadius: 39, backgroundColor: Colors.primary, alignItems: 'center', justifyContent: 'center', marginTop: 22, ...Shadow.floating },
-  micOrbRecording: { backgroundColor: Colors.accent },
-  micCaption: { fontSize: 13, fontWeight: '600', color: Colors.textSecondary, marginTop: 10 },
-  capturedBox: { width: '100%', backgroundColor: Colors.surface, borderRadius: Radius.md, padding: 14, marginTop: 20, borderWidth: 1, borderColor: Colors.border },
-  capturedHeader: { marginBottom: 8 },
-  capturedTitle: { fontSize: 12, fontWeight: '700', color: Colors.textSecondary },
-  capturedChip: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: Colors.primarySoft, paddingHorizontal: 10, paddingVertical: 6, borderRadius: Radius.full },
-  capturedChipText: { fontSize: 12, fontWeight: '700', color: Colors.heroDark },
-  manualTitle: { fontSize: 20, fontWeight: '800', color: Colors.text, marginBottom: 16, lineHeight: 27 },
-  formBlock: { gap: 10 },
-  label: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary, marginTop: 4 },
-  helperNote: { fontSize: 13, color: Colors.textSecondary, marginBottom: 6 },
-  input: { backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.md, paddingHorizontal: 14, paddingVertical: 13, fontSize: 15, color: Colors.text },
+  speechBubble: { padding: 16, borderRadius: Radius.lg, borderWidth: 1, marginTop: 14, width: '100%', ...Shadow.card },
+  speechText: { fontSize: 16, lineHeight: 23, fontWeight: '700', textAlign: 'center' },
+  hintText: { fontSize: 13, textAlign: 'center', marginTop: 10, paddingHorizontal: 12 },
+  transcriptText: { fontSize: 13, fontStyle: 'italic', marginTop: 10, textAlign: 'center' },
+  micOrb: { width: 78, height: 78, borderRadius: 39, alignItems: 'center', justifyContent: 'center', marginTop: 22, ...Shadow.floating },
+  micCaption: { fontSize: 13, fontWeight: '600', marginTop: 10 },
+  capturedBox: { width: '100%', borderRadius: Radius.md, padding: 14, marginTop: 20, borderWidth: 1 },
+  capturedTitle: { fontSize: 12, fontWeight: '700', marginBottom: 8 },
+  capturedChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: Radius.full },
+  capturedChipText: { fontSize: 12, fontWeight: '700' },
+
+  manualTitle: { fontSize: 20, fontWeight: '800', marginBottom: 14, lineHeight: 27 },
+  fastTrackCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  fastTrackIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  fastTrackTitle: { fontSize: 13.5, fontWeight: '800' },
+  fastTrackSub: { fontSize: 11.5, marginTop: 2, lineHeight: 16 },
+  formCard: {
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    gap: 10,
+    ...Shadow.card,
+  },
+  label: { fontSize: 12, fontWeight: '700', marginTop: 2 },
+  input: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15 },
+  moneyInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+  },
+  moneyPrefix: { fontSize: 18, fontWeight: '800', marginRight: 6 },
+  moneyInputBig: { flex: 1, minWidth: 0, fontSize: 22, fontWeight: '800', paddingVertical: 12, fontVariant: ['tabular-nums'] },
+  moneyInput: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: '700', paddingVertical: 11, fontVariant: ['tabular-nums'] },
+  liveCalcBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  liveCalcLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
+  liveCalcVal: { fontSize: 18, fontWeight: '800', marginTop: 2, fontVariant: ['tabular-nums'] },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  selectChip: { backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: 13, paddingVertical: 9, borderRadius: Radius.full },
-  selectChipActive: { backgroundColor: Colors.heroDark, borderColor: Colors.heroDark },
-  selectChipText: { fontSize: 13, fontWeight: '600', color: Colors.text },
-  selectChipTextActive: { color: '#FFF' },
-  expenseRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: Colors.surface, paddingHorizontal: 14, paddingVertical: 10, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border },
-  expenseLabel: { fontSize: 14, fontWeight: '600', color: Colors.text },
-  expenseInput: { width: 110, textAlign: 'right', fontSize: 15, fontWeight: '700', color: Colors.text },
-  errorText: { color: Colors.danger, backgroundColor: Colors.dangerSoft, padding: 10, borderRadius: Radius.sm, fontSize: 13, marginTop: 10, textAlign: 'center', width: '100%' },
-  footer: { padding: Spacing.md, borderTopWidth: 1, borderTopColor: Colors.border, backgroundColor: Colors.surface },
-  nextBtn: { backgroundColor: Colors.heroDark, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 16, borderRadius: Radius.md },
-  nextBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
+  selectChip: { borderWidth: 1, paddingHorizontal: 13, paddingVertical: 8.5, borderRadius: Radius.full },
+  selectChipText: { fontSize: 12.5, fontWeight: '700' },
+  expenseRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
+  expenseLabel: { flex: 1, flexShrink: 1, fontSize: 14, fontWeight: '700' },
+  expenseAmtWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    width: 124,
+    overflow: 'hidden',
+  },
+  expenseSym: { fontSize: 14, fontWeight: '700', flexShrink: 0 },
+  expenseInput: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: 'right',
+    fontSize: 15,
+    fontWeight: '800',
+    paddingVertical: 8,
+    fontVariant: ['tabular-nums'],
+  },
+  errorText: { padding: 10, borderRadius: Radius.sm, fontSize: 13, marginTop: 10, textAlign: 'center', width: '100%' },
+  footer: { padding: Spacing.md, borderTopWidth: 1 },
+  nextBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 15.5, borderRadius: Radius.full, ...Shadow.card },
+  nextBtnText: { fontSize: 15.5, fontWeight: '800' },
 });

@@ -2,7 +2,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api import auth, onboarding, statements, voice
 from app.db.database import close_db, get_pool, init_db
 from app.api import auth, bank_sync, chat, finance, notifications, onboarding, statements, voice
 
@@ -23,7 +22,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth.router)
 app.include_router(auth.router)
 app.include_router(voice.router)
 app.include_router(onboarding.router)

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
-from app.services.finance_service import compute_financial_snapshot
+from app.services.finance_service import compute_financial_snapshot, compute_monthly_trends
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
 
@@ -73,6 +73,16 @@ async def get_dashboard(
     pool = get_pool()
     async with pool.acquire() as conn:
         return await compute_financial_snapshot(conn, user_id, month)
+
+
+@router.get("/trends")
+async def get_trends(
+    months: int = Query(default=6, ge=2, le=12),
+    user_id: str = Depends(get_current_user_id),
+):
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        return await compute_monthly_trends(conn, user_id, months)
 
 
 # --- TRANSACTIONS (INCOME & EXPENSES) ---
@@ -282,10 +292,16 @@ async def update_goal(
         else:
             new_current = float(existing["current_amount"])
 
+        new_target_date = (
+            _parse_date(payload.target_date)
+            if payload.target_date is not None and payload.target_date.strip()
+            else existing["target_date"]
+        )
+
         row = await conn.fetchrow(
             """
             UPDATE savings_goals
-            SET name = $3, target_amount = $4, current_amount = $5
+            SET name = $3, target_amount = $4, current_amount = $5, target_date = $6
             WHERE id = $1 AND user_id = $2
             RETURNING id, name, target_amount, current_amount, target_date, icon
             """,
@@ -294,6 +310,7 @@ async def update_goal(
             new_name,
             new_target,
             new_current,
+            new_target_date,
         )
     return {
         "goal": {

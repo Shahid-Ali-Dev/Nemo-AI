@@ -36,6 +36,96 @@ def validate_pdf_bytes(pdf_bytes: bytes) -> None:
         )
 
 
+def build_estimated_profile_from_txns(txns: list[dict], currency: str = "INR") -> dict:
+    """Derives an editable onboarding profile estimate from parsed statement transactions."""
+    salary_income = 0.0
+    other_income = 0.0
+    debt_repayment = 0.0
+    savings_transfer = 0.0
+    buckets = {
+        "housing": 0.0,
+        "groceries": 0.0,
+        "transportation": 0.0,
+        "utilities": 0.0,
+        "shopping": 0.0,
+        "entertainment": 0.0,
+        "subscriptions": 0.0,
+        "healthcare": 0.0,
+        "other": 0.0,
+    }
+    cat_to_bucket = {
+        "Housing": "housing",
+        "Groceries": "groceries",
+        "Food & Dining": "groceries",
+        "Transportation": "transportation",
+        "Utilities & Bills": "utilities",
+        "Shopping": "shopping",
+        "Entertainment": "entertainment",
+        "Subscriptions": "subscriptions",
+        "Healthcare": "healthcare",
+        "Other": "other",
+    }
+
+    has_salary_credit = False
+    for t in txns:
+        amt = abs(float(t.get("amount", 0) or 0))
+        cat = t.get("category") or "Other"
+        desc = (t.get("description") or "").lower()
+        if t.get("type") == "income":
+            if cat == "Salary & Income" or "salary" in desc or "payroll" in desc:
+                salary_income += amt
+                has_salary_credit = True
+            else:
+                other_income += amt
+        else:
+            if cat == "Debt & EMI":
+                debt_repayment += amt
+            elif cat == "Transfers & Savings":
+                savings_transfer += amt
+            else:
+                b = cat_to_bucket.get(cat, "other")
+                buckets[b] = round(buckets[b] + amt, 2)
+
+    if salary_income == 0 and other_income > 0:
+        salary_income = other_income
+        other_income = 0.0
+
+    total_exp = sum(buckets.values()) + debt_repayment
+    total_inc = salary_income + other_income
+    goals = ["Build savings"]
+    challenges = []
+    if total_inc > 0 and total_exp > total_inc * 0.85:
+        goals.append("Reduce unnecessary spending")
+        challenges.append("Spending more than planned")
+    if debt_repayment > 0:
+        goals.append("Reduce debt")
+    if buckets["subscriptions"] > 0:
+        goals.append("Manage monthly expenses")
+    if not challenges:
+        challenges.append("Not knowing how to allocate a paycheck")
+
+    # Normalize rounded integer estimates
+    buckets = {k: round(v) for k, v in buckets.items()}
+    return {
+        "currency": currency,
+        "monthly_income": round(salary_income),
+        "additional_income": round(other_income),
+        "primary_income_source": "Salary" if has_salary_credit else ("Freelance" if other_income > 0 or salary_income > 0 else "Other"),
+        "estimated_expenses": buckets,
+        "monthly_debt_repayment": round(debt_repayment),
+        "detected_savings_transfer": round(savings_transfer),
+        "suggested_goals": goals,
+        "suggested_challenges": challenges,
+        "field_confidence": {
+            "monthly_income": "detected" if has_salary_credit else ("estimated" if salary_income > 0 else "missing"),
+            "additional_income": "detected" if other_income > 0 else "missing",
+            "estimated_expenses": "detected" if sum(buckets.values()) > 0 else "missing",
+            "monthly_debt_repayment": "detected" if debt_repayment > 0 else "missing",
+            "current_savings": "estimated" if savings_transfer > 0 else "missing",
+        },
+    }
+
+
 def parse_bank_statement_pdf(pdf_bytes: bytes) -> dict:
     validate_pdf_bytes(pdf_bytes)
 
@@ -129,11 +219,13 @@ Rules:
         raise ValueError("No valid transactions were extracted from this PDF.")
 
     top_category = max(category_totals, key=category_totals.get) if category_totals else "Other"
+    detected_currency = data.get("currency", "INR")
+    estimated_profile = build_estimated_profile_from_txns(cleaned_txns, detected_currency)
 
     return {
         "bank_name": data.get("bank_name", "Bank Statement"),
         "statement_period": data.get("statement_period", "Recent Period"),
-        "currency": data.get("currency", "INR"),
+        "currency": detected_currency,
         "summary": {
             "total_income": round(total_income, 2),
             "total_expenses": round(total_expenses, 2),
@@ -143,5 +235,6 @@ Rules:
             "top_expense_category": top_category,
             "category_breakdown": category_totals,
         },
+        "estimated_profile": estimated_profile,
         "transactions": cleaned_txns,
     }

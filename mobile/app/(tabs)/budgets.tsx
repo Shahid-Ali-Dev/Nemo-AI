@@ -1,7 +1,9 @@
 // mobile/app/(tabs)/budgets.tsx
 import React, { useCallback, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,10 +14,26 @@ import {
 import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { Plus, Trash2, Target, Sparkles, X } from 'lucide-react-native';
+import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
+import {
+  Calendar,
+  Edit3,
+  Plus,
+  Sparkles,
+  Target,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react-native';
 import { NemoMascot } from '../../src/components/NemoMascot';
-import { useFinanceStore } from '../../src/store/financeStore';
+import { CategoryIcon } from '../../src/components/CategoryIcon';
+import { GoalCelebrationModal } from '../../src/components/GoalCelebrationModal';
+import { PaycheckAllocatorModal } from '../../src/components/PaycheckAllocatorModal';
+import { BudgetItem, SavingsGoalItem, useFinanceStore } from '../../src/store/financeStore';
+import { useAuthStore } from '../../src/store/authStore';
+import { useTheme } from '../../src/theme/useTheme';
 import { Colors, Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { formatCurrency, formatMonthLabel, getCurrencySymbol } from '../../src/utils/format';
 
 const BUDGET_CATS = [
   'overall',
@@ -31,18 +49,46 @@ const BUDGET_CATS = [
 ];
 
 export default function BudgetsScreen() {
-  const { dashboard, fetchDashboard, upsertBudget, deleteBudget, createGoal, contributeGoal, deleteGoal } =
-    useFinanceStore();
+  const { colors, isDark } = useTheme();
+  const userCurrency = useAuthStore((s) => s.user?.currency);
+  const {
+    dashboard,
+    selectedMonth,
+    fetchDashboard,
+    upsertBudget,
+    deleteBudget,
+    createGoal,
+    updateGoal,
+    contributeGoal,
+    deleteGoal,
+  } = useFinanceStore();
+
+  const currency = dashboard?.currency || userCurrency || 'INR';
+  const symbol = getCurrencySymbol(currency);
 
   const [budgetModal, setBudgetModal] = useState(false);
   const [budgetCat, setBudgetCat] = useState('overall');
   const [budgetLimit, setBudgetLimit] = useState('');
 
   const [goalModal, setGoalModal] = useState(false);
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
   const [goalCurrent, setGoalCurrent] = useState('');
+  const [goalDate, setGoalDate] = useState('');
+
+  const [customAddGoal, setCustomAddGoal] = useState<SavingsGoalItem | null>(null);
+  const [customAddAmt, setCustomAddAmt] = useState('');
+
   const [celebrateMsg, setCelebrateMsg] = useState('');
+  const [toast, setToast] = useState('');
+  const [smartLoading, setSmartLoading] = useState(false);
+  const [allocatorOpen, setAllocatorOpen] = useState(false);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3000);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -50,190 +96,461 @@ export default function BudgetsScreen() {
     }, [fetchDashboard])
   );
 
+  const openBudgetModal = (cat: string, existingLimit?: number) => {
+    setBudgetCat(cat);
+    setBudgetLimit(existingLimit ? String(existingLimit) : '');
+    setBudgetModal(true);
+  };
+
   const saveBudget = async () => {
     const val = Number(budgetLimit.replace(/[^0-9.]/g, ''));
     if (!val || val <= 0) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setBudgetModal(false);
-    await upsertBudget(budgetCat, val);
-    setBudgetLimit('');
+    try {
+      await upsertBudget(budgetCat, val);
+      showToast(`${budgetCat === 'overall' ? 'Overall' : budgetCat} budget saved.`);
+      setBudgetLimit('');
+    } catch (err: any) {
+      showToast(err.message || 'Could not save budget.');
+    }
+  };
+
+  const applySmartBudgetPlan = async (plan: { needsPct: number; wantsPct: number; savingsPct: number }) => {
+    const income = dashboard?.summary?.total_income || 0;
+    if (income <= 0) {
+      showToast('Add your monthly income first to allocate your paycheck.');
+      return;
+    }
+    const needs = income * (plan.needsPct / 100);
+    const wants = income * (plan.wantsPct / 100);
+    const spendable = Math.round(needs + wants);
+    setSmartLoading(true);
+    try {
+      await upsertBudget('overall', spendable);
+      await upsertBudget('Housing', Math.round(needs * 0.58));
+      await upsertBudget('Groceries', Math.round(needs * 0.24));
+      await upsertBudget('Utilities & Bills', Math.round(needs * 0.18));
+      await upsertBudget('Food & Dining', Math.round(wants * 0.34));
+      await upsertBudget('Shopping', Math.round(wants * 0.38));
+      await upsertBudget('Entertainment', Math.round(wants * 0.28));
+      showToast(`Applied ${plan.needsPct}/${plan.wantsPct}/${plan.savingsPct} paycheck plan!`);
+    } catch (err: any) {
+      showToast(err.message || 'Could not apply paycheck plan.');
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const openCreateGoal = () => {
+    setEditingGoalId(null);
+    setGoalName('');
+    setGoalTarget('');
+    setGoalCurrent('');
+    setGoalDate('');
+    setGoalModal(true);
+  };
+
+  const openEditGoal = (g: SavingsGoalItem) => {
+    setEditingGoalId(g.id);
+    setGoalName(g.name);
+    setGoalTarget(String(g.target_amount));
+    setGoalCurrent(String(g.current_amount));
+    setGoalDate(g.target_date || '');
+    setGoalModal(true);
   };
 
   const saveGoal = async () => {
     const target = Number(goalTarget.replace(/[^0-9.]/g, ''));
     const curr = Number(goalCurrent.replace(/[^0-9.]/g, '')) || 0;
-    if (!goalName.trim() || !target) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    if (!goalName.trim() || !target || target <= 0) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setGoalModal(false);
-    await createGoal(goalName.trim(), target, curr);
-    setGoalName('');
-    setGoalTarget('');
-    setGoalCurrent('');
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(goalDate.trim()) ? goalDate.trim() : null;
+    try {
+      if (editingGoalId) {
+        await updateGoal(editingGoalId, {
+          name: goalName.trim(),
+          target_amount: target,
+          current_amount: curr,
+          target_date: cleanDate,
+        });
+        showToast('Savings goal updated.');
+      } else {
+        await createGoal(goalName.trim(), target, curr, cleanDate);
+        showToast('New savings goal created!');
+      }
+      setGoalName('');
+      setGoalTarget('');
+      setGoalCurrent('');
+      setGoalDate('');
+      setEditingGoalId(null);
+    } catch (err: any) {
+      showToast(err.message || 'Could not save goal.');
+    }
   };
 
-  const handleQuickContribute = async (id: string, name: string, remaining: number, amount: number) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    await contributeGoal(id, amount);
-    if (amount >= remaining) {
-      setCelebrateMsg(`Woohoo! You just completed your "${name}" goal!`);
+  const handleQuickContribute = async (
+    id: string,
+    name: string,
+    remaining: number,
+    amount: number
+  ) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    try {
+      await contributeGoal(id, amount);
+      if (amount >= remaining && remaining > 0) {
+        setCelebrateMsg(`Woohoo! You just completed your "${name}" goal!`);
+      } else {
+        showToast(`Added ${formatCurrency(amount, currency)} to ${name}`);
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Could not update goal.');
     }
+  };
+
+  const submitCustomContribution = async () => {
+    if (!customAddGoal) return;
+    const amt = Number(customAddAmt.replace(/[^0-9.]/g, ''));
+    if (!amt || amt <= 0) return;
+    const goal = customAddGoal;
+    setCustomAddGoal(null);
+    setCustomAddAmt('');
+    await handleQuickContribute(goal.id, goal.name, goal.remaining_amount, amt);
   };
 
   const overall = dashboard?.overall_budget;
   const catBudgets = dashboard?.category_budgets || [];
   const goals = dashboard?.savings_goals || [];
+  const totalAllocated = catBudgets.reduce((sum, b) => sum + b.monthly_limit, 0);
+  const totalGoalSaved = goals.reduce((sum, g) => sum + g.current_amount, 0);
 
   const barColor = (status: 'healthy' | 'warning' | 'exceeded') =>
     status === 'exceeded' ? Colors.danger : status === 'warning' ? Colors.warning : Colors.primary;
 
+  // Linear run-rate forecast for month-end spending
+  const nowDt = new Date();
+  const daysInMo = new Date(nowDt.getFullYear(), nowDt.getMonth() + 1, 0).getDate();
+  const daysElapsed = Math.max(nowDt.getDate(), 1);
+  const projectSpend = (spent: number) => Math.round((spent / daysElapsed) * daysInMo);
+
+  // Dynamic goal contribution chips scaled from remaining goal amount
+  const getGoalQuickAmounts = (remaining: number): number[] => {
+    if (remaining <= 0) return [];
+    const roundNice = (n: number) => {
+      if (n >= 10000) return Math.round(n / 1000) * 1000;
+      if (n >= 1000) return Math.round(n / 500) * 500;
+      if (n >= 100) return Math.round(n / 50) * 50;
+      return Math.max(Math.round(n / 10) * 10, 1);
+    };
+    const candidates = [
+      roundNice(remaining * 0.1),
+      roundNice(remaining * 0.25),
+      roundNice(remaining * 0.5),
+    ].filter((v) => v > 0 && v <= remaining);
+    return Array.from(new Set(candidates)).slice(0, 3);
+  };
+
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>Budgets & Goals</Text>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={[styles.title, { color: colors.heroDark }]}>Budgets & Goals</Text>
+            <Text style={[styles.subtitle, { color: colors.textMuted }]}>{formatMonthLabel(selectedMonth, 'long')}</Text>
+          </View>
+          <Pressable
+            style={[styles.smartBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }, smartLoading && { opacity: 0.6 }]}
+            disabled={smartLoading}
+            onPress={() => {
+              if ((dashboard?.summary?.total_income || 0) <= 0) {
+                showToast('Add your monthly income first to allocate your paycheck.');
+                return;
+              }
+              setAllocatorOpen(true);
+            }}
+          >
+            <Wand2 size={14} color={colors.primary} />
+            <Text style={[styles.smartBtnText, { color: colors.primaryDark }]}>Split Pay</Text>
+          </Pressable>
+        </View>
+
+        {toast ? (
+          <View style={[styles.toast, { backgroundColor: colors.primary }]}>
+            <Text style={[styles.toastText, { color: colors.onPrimary }]}>{toast}</Text>
+          </View>
+        ) : null}
 
         {celebrateMsg ? (
           <View style={styles.celebrateBanner}>
-            <NemoMascot mood="happy" size={56} showPulse />
+            <NemoMascot mood="happy" size={62} showPulse showEffects />
             <View style={{ flex: 1 }}>
               <Text style={styles.celebrateTitle}>Goal Milestone Reached!</Text>
               <Text style={styles.celebrateSub}>{celebrateMsg}</Text>
             </View>
-            <Pressable onPress={() => setCelebrateMsg('')}>
+            <Pressable onPress={() => setCelebrateMsg('')} hitSlop={8}>
               <X size={18} color={Colors.success} />
             </Pressable>
           </View>
         ) : null}
 
-        {/* Overall Monthly Budget Card */}
-        <View style={styles.heroBudgetCard}>
+        {/* Overall Monthly Budget Hero Card */}
+        <View style={[styles.heroBudgetCard, { backgroundColor: isDark ? '#0B1C34' : '#0F4C5C' }]}>
+          <View style={StyleSheet.absoluteFill}>
+            <Svg width="100%" height="100%">
+              <Defs>
+                <LinearGradient id="bBg" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0%" stopColor={isDark ? '#0B1C34' : '#0D626B'} />
+                  <Stop offset="100%" stopColor={isDark ? '#122E4D' : '#1A3E63'} />
+                </LinearGradient>
+                <RadialGradient id="bGlow" cx="95%" cy="10%" rx="50%" ry="55%">
+                  <Stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.32" />
+                  <Stop offset="100%" stopColor="#0F4C5C" stopOpacity="0" />
+                </RadialGradient>
+              </Defs>
+              <Rect width="100%" height="100%" rx="24" fill="url(#bBg)" />
+              <Rect width="100%" height="100%" rx="24" fill="url(#bGlow)" />
+            </Svg>
+          </View>
+
           <View style={styles.rowBetween}>
             <Text style={styles.heroLabel}>Overall Monthly Budget</Text>
-            <Pressable
-              onPress={() => {
-                setBudgetCat('overall');
-                setBudgetLimit(overall ? String(overall.monthly_limit) : '');
-                setBudgetModal(true);
-              }}
-            >
+            <Pressable onPress={() => openBudgetModal('overall', overall?.monthly_limit)}>
               <Text style={styles.editLink}>{overall ? 'Edit Limit' : '+ Set Limit'}</Text>
             </Pressable>
           </View>
 
           {overall ? (
             <>
-              <Text style={styles.heroVal}>
-                ₹{Math.round(overall.spent).toLocaleString()}{' '}
-                <Text style={styles.heroOf}>/ ₹{Math.round(overall.monthly_limit).toLocaleString()}</Text>
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+                <Text style={styles.heroVal}>{formatCurrency(overall.spent, currency)}</Text>
+                <Text style={styles.heroOf}>
+                  / {formatCurrency(overall.monthly_limit, currency)}
+                </Text>
+              </View>
               <View style={styles.darkTrack}>
                 <View
                   style={[
                     styles.fill,
-                    { width: `${Math.min(overall.percent_used, 100)}%`, backgroundColor: barColor(overall.status) },
+                    {
+                      width: `${Math.min(overall.percent_used, 100)}%`,
+                      backgroundColor:
+                        overall.status === 'exceeded'
+                          ? '#F87171'
+                          : overall.status === 'warning'
+                          ? '#FBBF24'
+                          : '#2DD4BF',
+                    },
                   ]}
                 />
               </View>
-              <Text style={styles.heroSub}>
-                {overall.remaining >= 0
-                  ? `₹${Math.round(overall.remaining).toLocaleString()} remaining (${overall.percent_used}% used)`
-                  : `Over budget by ₹${Math.abs(Math.round(overall.remaining)).toLocaleString()}`}
-              </Text>
+              <View style={styles.rowBetween}>
+                <Text style={styles.heroSub}>
+                  {overall.remaining >= 0
+                    ? `${formatCurrency(overall.remaining, currency)} remaining`
+                    : `Over by ${formatCurrency(Math.abs(overall.remaining), currency)}`}
+                </Text>
+                <View style={styles.pctBadgeDark}>
+                  <Text style={styles.pctBadgeDarkText}>{Math.round(overall.percent_used)}% used</Text>
+                </View>
+              </View>
             </>
           ) : (
-            <Text style={styles.heroSub}>Set a monthly spending cap so Nemo can alert you before you overspend.</Text>
+            <View style={{ gap: 6 }}>
+              <Text style={styles.heroSub}>
+                Set a spending cap or tap 50/30/20 above so Nemo can warn you before overspending.
+              </Text>
+            </View>
           )}
+        </View>
+
+        {/* Quick Allocation Summary Strip */}
+        <View style={styles.metaStrip}>
+          <View style={[styles.metaTile, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.metaLabel, { color: colors.textMuted }]}>Category Caps</Text>
+            <Text style={[styles.metaVal, { color: colors.heroDark }]}>
+              {formatCurrency(totalAllocated, currency, { compact: totalAllocated >= 100000 })}
+            </Text>
+          </View>
+          <View style={[styles.metaTile, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.metaLabel, { color: colors.textMuted }]}>Saved in Goals</Text>
+            <Text style={[styles.metaVal, { color: colors.success }]}>
+              {formatCurrency(totalGoalSaved, currency, { compact: totalGoalSaved >= 100000 })}
+            </Text>
+          </View>
         </View>
 
         {/* Category Budgets */}
         <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>Category Budgets</Text>
+          <Text style={[styles.sectionTitle, { color: colors.heroDark }]}>Category Budgets ({catBudgets.length})</Text>
           <Pressable
-            style={styles.pillBtn}
-            onPress={() => {
-              setBudgetCat('Shopping');
-              setBudgetLimit('');
-              setBudgetModal(true);
-            }}
+            style={[styles.pillBtn, { backgroundColor: colors.primarySoft }]}
+            onPress={() => openBudgetModal('Shopping')}
           >
-            <Plus size={14} color={Colors.primary} />
-            <Text style={styles.pillBtnText}>Add Category</Text>
+            <Plus size={14} color={colors.primary} />
+            <Text style={[styles.pillBtnText, { color: colors.primary }]}>Add Category</Text>
           </Pressable>
         </View>
 
         {catBudgets.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyText}>No category budgets yet. Add one for Dining, Shopping, or Groceries.</Text>
+          <View style={[styles.emptyBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+              No category budgets yet. Add one for Dining, Shopping, or Groceries — or tap 50/30/20 to auto-generate.
+            </Text>
           </View>
         ) : (
-          catBudgets.map((b) => (
-            <View key={b.id} style={styles.card}>
+          catBudgets.map((b: BudgetItem) => (
+            <Pressable
+              key={b.id}
+              style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={() => openBudgetModal(b.category, b.monthly_limit)}
+            >
               <View style={styles.rowBetween}>
-                <Text style={styles.cardTitle}>{b.category}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <CategoryIcon category={b.category} size={36} iconSize={16} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: colors.heroDark }]}>{b.category}</Text>
+                    <Text style={[styles.cardAmt, { color: colors.textSecondary }]}>
+                      {formatCurrency(b.spent, currency)} of {formatCurrency(b.monthly_limit, currency)}
+                    </Text>
+                  </View>
+                </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                  <Text style={styles.cardAmt}>
-                    ₹{Math.round(b.spent).toLocaleString()} / ₹{Math.round(b.monthly_limit).toLocaleString()}
-                  </Text>
-                  <Pressable onPress={() => deleteBudget(b.id)}>
-                    <Trash2 size={15} color={Colors.textMuted} />
+                  <View
+                    style={[
+                      styles.statusPill,
+                      {
+                        backgroundColor:
+                          b.status === 'exceeded'
+                            ? colors.dangerSoft
+                            : b.status === 'warning'
+                            ? colors.warningSoft
+                            : colors.primarySoft,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.statusPillText, { color: barColor(b.status) }]}>
+                      {Math.round(b.percent_used)}%
+                    </Text>
+                  </View>
+                  <Pressable onPress={() => deleteBudget(b.id)} hitSlop={8}>
+                    <Trash2 size={15} color={colors.textMuted} />
                   </Pressable>
                 </View>
               </View>
-              <View style={styles.track}>
-                <View style={[styles.fill, { width: `${Math.min(b.percent_used, 100)}%`, backgroundColor: barColor(b.status) }]} />
+
+              <View style={[styles.track, { backgroundColor: colors.surfaceMuted }]}>
+                <View
+                  style={[
+                    styles.fill,
+                    { width: `${Math.min(b.percent_used, 100)}%`, backgroundColor: barColor(b.status) },
+                  ]}
+                />
               </View>
-              <Text style={[styles.statusText, { color: barColor(b.status) }]}>
-                {b.remaining >= 0
-                  ? `₹${Math.round(b.remaining).toLocaleString()} left`
-                  : `Exceeded by ₹${Math.abs(Math.round(b.remaining)).toLocaleString()}`}
-              </Text>
-            </View>
+
+              <View style={styles.rowBetween}>
+                <Text style={[styles.statusText, { color: barColor(b.status) }]}>
+                  {b.remaining >= 0
+                    ? `${formatCurrency(b.remaining, currency)} left`
+                    : `Exceeded by ${formatCurrency(Math.abs(b.remaining), currency)}`}
+                </Text>
+                {b.spent > 0 ? (
+                  <Text style={[styles.paceText, { color: colors.textMuted }]}>
+                    Pace: {formatCurrency(projectSpend(b.spent), currency, { compact: true })}/mo
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
           ))
         )}
 
         {/* Savings Goals */}
         <View style={[styles.sectionHead, { marginTop: 8 }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Target size={17} color={Colors.success} />
-            <Text style={styles.sectionTitle}>Savings Goals</Text>
+            <Target size={18} color={colors.success} />
+            <Text style={[styles.sectionTitle, { color: colors.heroDark }]}>Savings Goals ({goals.length})</Text>
           </View>
-          <Pressable style={styles.pillBtn} onPress={() => setGoalModal(true)}>
-            <Plus size={14} color={Colors.primary} />
-            <Text style={styles.pillBtnText}>New Goal</Text>
+          <Pressable style={[styles.pillBtn, { backgroundColor: colors.primarySoft }]} onPress={openCreateGoal}>
+            <Plus size={14} color={colors.primary} />
+            <Text style={[styles.pillBtnText, { color: colors.primary }]}>New Goal</Text>
           </Pressable>
         </View>
 
         {goals.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyText}>Create a savings goal like Emergency Fund, Travel, or New Laptop.</Text>
+          <View style={[styles.emptyBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+              Create a savings goal like Emergency Fund, Travel, or New Laptop and track every milestone with Nemo.
+            </Text>
           </View>
         ) : (
           goals.map((g) => (
-            <View key={g.id} style={styles.card}>
+            <View key={g.id} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={styles.rowBetween}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  {g.progress_pct >= 100 ? <Sparkles size={15} color={Colors.success} /> : null}
-                  <Text style={styles.cardTitle}>{g.name}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                  {g.progress_pct >= 100 ? <Sparkles size={16} color={colors.success} /> : null}
+                  <Text style={[styles.cardTitle, { color: colors.heroDark }]} numberOfLines={1}>{g.name}</Text>
                 </View>
-                <Pressable onPress={() => deleteGoal(g.id)}>
-                  <Trash2 size={15} color={Colors.textMuted} />
-                </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <Pressable onPress={() => openEditGoal(g)} hitSlop={8}>
+                    <Edit3 size={15} color={colors.textSecondary} />
+                  </Pressable>
+                  <Pressable onPress={() => deleteGoal(g.id)} hitSlop={8}>
+                    <Trash2 size={15} color={colors.textMuted} />
+                  </Pressable>
+                </View>
               </View>
-              <Text style={styles.cardAmt}>
-                ₹{Math.round(g.current_amount).toLocaleString()} saved of ₹{Math.round(g.target_amount).toLocaleString()} ({g.progress_pct}%)
-              </Text>
-              <View style={styles.track}>
-                <View style={[styles.fill, { width: `${g.progress_pct}%`, backgroundColor: Colors.success }]} />
+
+              <View style={styles.rowBetween}>
+                <Text style={[styles.cardAmt, { color: colors.textSecondary }]}>
+                  {formatCurrency(g.current_amount, currency)} of {formatCurrency(g.target_amount, currency)}
+                </Text>
+                <Text style={[styles.goalPctLabel, { color: colors.success }]}>
+                  {Math.round(g.progress_pct)}%
+                </Text>
               </View>
+
+              <View style={[styles.track, { backgroundColor: colors.surfaceMuted }]}>
+                <View
+                  style={[
+                    styles.fill,
+                    { width: `${Math.min(g.progress_pct, 100)}%`, backgroundColor: colors.success },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.rowBetween}>
+                <Text style={[styles.goalFootText, { color: colors.textMuted }]}>
+                  {g.remaining_amount > 0
+                    ? `${formatCurrency(g.remaining_amount, currency)} remaining`
+                    : 'Goal completed!'}
+                </Text>
+                {g.target_date ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Calendar size={11} color={colors.textMuted} />
+                    <Text style={[styles.goalFootText, { color: colors.textMuted }]}>{g.target_date}</Text>
+                  </View>
+                ) : null}
+              </View>
+
               <View style={styles.quickAddRow}>
-                {[500, 1000, 5000].map((amt) => (
+                {getGoalQuickAmounts(g.remaining_amount).map((amt) => (
                   <Pressable
                     key={amt}
-                    style={styles.quickAmtChip}
+                    style={[styles.quickAmtChip, { backgroundColor: colors.successSoft }]}
                     onPress={() => handleQuickContribute(g.id, g.name, g.remaining_amount, amt)}
                   >
-                    <Text style={styles.quickAmtText}>+ ₹{amt.toLocaleString()}</Text>
+                    <Text style={[styles.quickAmtText, { color: colors.success }]}>+ {formatCurrency(amt, currency)}</Text>
                   </Pressable>
                 ))}
+                <Pressable
+                  style={[styles.customAmtChip, { backgroundColor: colors.surfaceMuted }]}
+                  onPress={() => {
+                    setCustomAddGoal(g);
+                    setCustomAddAmt('');
+                  }}
+                >
+                  <Text style={[styles.customAmtText, { color: colors.heroDark }]}>Custom</Text>
+                </Pressable>
               </View>
             </View>
           ))
@@ -241,30 +558,47 @@ export default function BudgetsScreen() {
       </ScrollView>
 
       {/* Budget Modal */}
-      <Modal visible={budgetModal} transparent animationType="slide" onRequestClose={() => setBudgetModal(false)}>
-        <View style={styles.modalBackdrop}>
+      <Modal
+        visible={budgetModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setBudgetModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
           <View style={styles.modalSheet}>
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Set Monthly Budget</Text>
-              <Pressable onPress={() => setBudgetModal(false)}><X size={20} color={Colors.textSecondary} /></Pressable>
+              <Pressable onPress={() => setBudgetModal(false)} hitSlop={8}>
+                <X size={20} color={Colors.textSecondary} />
+              </Pressable>
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 6 }}>
-              {BUDGET_CATS.map((c) => (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8, paddingVertical: 6 }}
+            >
+              {BUDGET_CATS.map((c) => {
+                const active = budgetCat === c;
+                return (
                 <Pressable
                   key={c}
-                  style={[styles.catChip, budgetCat === c && styles.catChipActive]}
+                  style={[styles.catChip, { backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border }]}
                   onPress={() => setBudgetCat(c)}
                 >
-                  <Text style={[styles.catChipText, budgetCat === c && styles.catChipTextActive]}>
+                  <Text style={[styles.catChipText, { color: active ? colors.onPrimary : colors.text }]}>
                     {c === 'overall' ? 'Overall Monthly' : c}
                   </Text>
                 </Pressable>
-              ))}
+                );
+              })}
             </ScrollView>
             <TextInput
               style={styles.input}
               keyboardType="numeric"
-              placeholder="Monthly limit in ₹ (e.g. 8000)"
+              placeholder={`Monthly limit in ${symbol}`}
               placeholderTextColor={Colors.textMuted}
               value={budgetLimit}
               onChangeText={setBudgetLimit}
@@ -273,16 +607,28 @@ export default function BudgetsScreen() {
               <Text style={styles.saveBtnText}>Save Budget</Text>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* New Savings Goal Modal */}
-      <Modal visible={goalModal} transparent animationType="slide" onRequestClose={() => setGoalModal(false)}>
-        <View style={styles.modalBackdrop}>
+      {/* Create / Edit Savings Goal Modal */}
+      <Modal
+        visible={goalModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setGoalModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
           <View style={styles.modalSheet}>
             <View style={styles.rowBetween}>
-              <Text style={styles.modalTitle}>Create Savings Goal</Text>
-              <Pressable onPress={() => setGoalModal(false)}><X size={20} color={Colors.textSecondary} /></Pressable>
+              <Text style={styles.modalTitle}>
+                {editingGoalId ? 'Edit Savings Goal' : 'Create Savings Goal'}
+              </Text>
+              <Pressable onPress={() => setGoalModal(false)} hitSlop={8}>
+                <X size={20} color={Colors.textSecondary} />
+              </Pressable>
             </View>
             <TextInput
               style={styles.input}
@@ -294,7 +640,7 @@ export default function BudgetsScreen() {
             <TextInput
               style={styles.input}
               keyboardType="numeric"
-              placeholder="Target amount (₹)"
+              placeholder={`Target amount (${symbol})`}
               placeholderTextColor={Colors.textMuted}
               value={goalTarget}
               onChangeText={setGoalTarget}
@@ -302,59 +648,249 @@ export default function BudgetsScreen() {
             <TextInput
               style={styles.input}
               keyboardType="numeric"
-              placeholder="Already saved (₹, optional)"
+              placeholder={`Already saved (${symbol}, optional)`}
               placeholderTextColor={Colors.textMuted}
               value={goalCurrent}
               onChangeText={setGoalCurrent}
             />
+            <TextInput
+              style={styles.input}
+              placeholder="Target date YYYY-MM-DD (optional)"
+              placeholderTextColor={Colors.textMuted}
+              value={goalDate}
+              onChangeText={setGoalDate}
+            />
             <Pressable style={styles.saveBtn} onPress={saveGoal}>
-              <Text style={styles.saveBtnText}>Create Goal</Text>
+              <Text style={styles.saveBtnText}>
+                {editingGoalId ? 'Save Changes' : 'Create Goal'}
+              </Text>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
+
+      {/* Custom Contribution Modal */}
+      <Modal
+        visible={customAddGoal !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCustomAddGoal(null)}
+      >
+        <KeyboardAvoidingView
+          style={styles.dialogBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.dialog}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.modalTitle}>Add to {customAddGoal?.name}</Text>
+              <Pressable onPress={() => setCustomAddGoal(null)} hitSlop={8}>
+                <X size={20} color={Colors.textSecondary} />
+              </Pressable>
+            </View>
+            <TextInput
+              style={styles.input}
+              keyboardType="numeric"
+              placeholder={`Amount to add (${symbol})`}
+              placeholderTextColor={Colors.textMuted}
+              value={customAddAmt}
+              onChangeText={setCustomAddAmt}
+              autoFocus
+            />
+            <Pressable style={styles.saveBtn} onPress={submitCustomContribution}>
+              <Text style={styles.saveBtnText}>Add Contribution</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+      <GoalCelebrationModal
+        visible={Boolean(celebrateMsg)}
+        message={celebrateMsg}
+        onClose={() => setCelebrateMsg('')}
+      />
+      <PaycheckAllocatorModal
+        visible={allocatorOpen}
+        monthlyIncome={dashboard?.summary?.total_income || 0}
+        currency={currency}
+        onClose={() => setAllocatorOpen(false)}
+        onApply={applySmartBudgetPlan}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.bg },
-  scroll: { padding: Spacing.lg, gap: 14, paddingBottom: 36 },
-  title: { fontSize: 22, fontWeight: '800', color: Colors.text },
-  celebrateBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: Colors.successSoft, padding: 12, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.success },
+  scroll: { paddingHorizontal: 18, paddingTop: Spacing.md, gap: 13, paddingBottom: 118 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  title: { fontSize: 23, fontWeight: '800', color: Colors.heroDark, letterSpacing: -0.3 },
+  subtitle: { fontSize: 12, fontWeight: '600', color: Colors.textMuted, marginTop: 1 },
+  smartBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: '#C1ECEA',
+  },
+  smartBtnText: { fontSize: 12, fontWeight: '800', color: Colors.primaryDark },
+  toast: {
+    backgroundColor: Colors.heroDark,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: Radius.full,
+    alignSelf: 'center',
+  },
+  toastText: { color: '#FFF', fontSize: 12.5, fontWeight: '700' },
+
+  celebrateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.successSoft,
+    padding: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.success,
+  },
   celebrateTitle: { fontSize: 14, fontWeight: '800', color: Colors.success },
   celebrateSub: { fontSize: 12, color: Colors.text, marginTop: 2 },
-  heroBudgetCard: { backgroundColor: Colors.heroDark, borderRadius: Radius.lg, padding: 18, gap: 10, ...Shadow.card },
+
+  heroBudgetCard: {
+    backgroundColor: '#091529',
+    borderRadius: 24,
+    padding: 20,
+    gap: 12,
+    overflow: 'hidden',
+    ...Shadow.card,
+  },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroLabel: { color: Colors.textMuted, fontSize: 13, fontWeight: '600' },
-  editLink: { color: Colors.primary, fontSize: 13, fontWeight: '700' },
-  heroVal: { color: '#FFF', fontSize: 24, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  heroOf: { fontSize: 15, fontWeight: '600', color: Colors.textMuted },
-  heroSub: { color: Colors.textMuted, fontSize: 12 },
-  darkTrack: { height: 8, backgroundColor: Colors.heroDarkSoft, borderRadius: 6, overflow: 'hidden' },
+  heroLabel: { color: '#CBD5E1', fontSize: 13, fontWeight: '600' },
+  editLink: { color: '#5EEAD4', fontSize: 13, fontWeight: '800' },
+  heroVal: { color: '#FFF', fontSize: 28, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroOf: { fontSize: 15, fontWeight: '600', color: '#94A3B8' },
+  heroSub: { color: '#CBD5E1', fontSize: 12.5, fontWeight: '600' },
+  pctBadgeDark: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  pctBadgeDarkText: { color: '#F8FAFC', fontSize: 11, fontWeight: '800' },
+  darkTrack: { height: 8, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 6, overflow: 'hidden' },
+
+  metaStrip: { flexDirection: 'row', gap: 10 },
+  metaTile: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    padding: 13,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 2,
+  },
+  metaLabel: { fontSize: 11, fontWeight: '700', color: Colors.textMuted },
+  metaVal: { fontSize: 17, fontWeight: '800', color: Colors.heroDark, fontVariant: ['tabular-nums'] },
+
   track: { height: 8, backgroundColor: Colors.surfaceMuted, borderRadius: 6, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 6 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  sectionTitle: { fontSize: 16, fontWeight: '800', color: Colors.text },
-  pillBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.primarySoft, paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.full },
-  pillBtnText: { fontSize: 12, fontWeight: '700', color: Colors.primary },
-  card: { backgroundColor: Colors.surface, padding: 15, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, gap: 8 },
-  cardTitle: { fontSize: 15, fontWeight: '800', color: Colors.text },
-  cardAmt: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary, fontVariant: ['tabular-nums'] },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: Colors.heroDark },
+  pillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
+  },
+  pillBtnText: { fontSize: 12, fontWeight: '800', color: Colors.primary },
+  card: {
+    backgroundColor: Colors.surface,
+    padding: 15,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 9,
+    ...Shadow.card,
+  },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: Colors.heroDark },
+  cardAmt: { fontSize: 12.5, fontWeight: '600', color: Colors.textSecondary, fontVariant: ['tabular-nums'] },
+  statusPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.full },
+  statusPillText: { fontSize: 11, fontWeight: '800' },
   statusText: { fontSize: 12, fontWeight: '700' },
-  quickAddRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
-  quickAmtChip: { backgroundColor: Colors.successSoft, paddingHorizontal: 11, paddingVertical: 6, borderRadius: Radius.full },
-  quickAmtText: { fontSize: 12, fontWeight: '700', color: Colors.success },
-  emptyBox: { backgroundColor: Colors.surface, padding: 18, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border },
-  emptyText: { fontSize: 13, color: Colors.textSecondary },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' },
-  modalSheet: { backgroundColor: Colors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: Spacing.lg, gap: 12 },
-  modalTitle: { fontSize: 18, fontWeight: '800', color: Colors.text },
-  catChip: { backgroundColor: Colors.bg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: 12, paddingVertical: 7, borderRadius: Radius.full },
-  catChipActive: { backgroundColor: Colors.heroDark, borderColor: Colors.heroDark },
-  catChipText: { fontSize: 12, fontWeight: '600', color: Colors.text },
+  paceText: { fontSize: 11, fontWeight: '700', color: Colors.textMuted, fontVariant: ['tabular-nums'] },
+  goalPctLabel: { fontSize: 13, fontWeight: '800' },
+  goalFootText: { fontSize: 11.5, fontWeight: '600', color: Colors.textMuted },
+  quickAddRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 2 },
+  quickAmtChip: {
+    backgroundColor: Colors.successSoft,
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: Radius.full,
+  },
+  quickAmtText: { fontSize: 11.5, fontWeight: '800', color: Colors.success },
+  customAmtChip: {
+    backgroundColor: Colors.surfaceMuted,
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: Radius.full,
+  },
+  customAmtText: { fontSize: 11.5, fontWeight: '700', color: Colors.heroDark },
+
+  emptyBox: {
+    backgroundColor: Colors.surface,
+    padding: 18,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  emptyText: { fontSize: 13, color: Colors.textSecondary, lineHeight: 19 },
+
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.48)', justifyContent: 'flex-end' },
+  modalSheet: {
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: Spacing.lg,
+    gap: 12,
+  },
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15,23,42,0.52)',
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  dialog: { backgroundColor: Colors.surface, borderRadius: 24, padding: 20, gap: 12 },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: Colors.heroDark },
+  catChip: {
+    backgroundColor: Colors.bg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
+  },
+  catChipActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  catChipText: { fontSize: 12, fontWeight: '700', color: Colors.text },
   catChipTextActive: { color: '#FFF' },
-  input: { backgroundColor: Colors.bg, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.md, padding: 14, fontSize: 15, color: Colors.text },
-  saveBtn: { backgroundColor: Colors.primary, paddingVertical: 15, borderRadius: Radius.md, alignItems: 'center' },
+  input: {
+    backgroundColor: Colors.bg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radius.md,
+    padding: 14,
+    fontSize: 15,
+    color: Colors.text,
+  },
+  saveBtn: {
+    backgroundColor: Colors.primary,
+    paddingVertical: 15,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+  },
   saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '800' },
 });

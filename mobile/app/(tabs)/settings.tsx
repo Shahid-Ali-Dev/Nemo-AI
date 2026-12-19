@@ -1,5 +1,5 @@
 // mobile/app/(tabs)/settings.tsx
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -16,102 +16,136 @@ import * as Haptics from 'expo-haptics';
 import {
   Bell,
   ChevronRight,
+  Clock,
+  Coins,
+  EyeOff,
   FileText,
+  Info,
   LogOut,
+  Mic,
+  Moon,
+  Pencil,
+  Repeat,
   Shield,
   Sliders,
+  Smartphone,
+  Sun,
   Trash2,
-  User as UserIcon,
+  Volume2,
   X,
 } from 'lucide-react-native';
 import { apiRequest } from '../../src/services/api';
-import {
-  NotificationPrefs,
-  scheduleDemoSpendingAlert,
-  syncLocalReminderSchedules,
-} from '../../src/services/notifications';
+import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
-import { Colors, Radius, Spacing } from '../../src/theme/tokens';
+import { useFinanceStore } from '../../src/store/financeStore';
+import { useNotificationStore } from '../../src/store/notificationStore';
+import { NemoVoiceId, ThemeMode, useAppPrefsStore } from '../../src/store/themeStore';
+import { useTheme } from '../../src/theme/useTheme';
+import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
+import { formatCurrency } from '../../src/utils/format';
+
+interface ProfileSummary {
+  age_range?: string;
+  employment_status?: string;
+  occupation?: string;
+  monthly_income?: number;
+  current_savings?: number;
+  existing_debt?: number;
+}
+
+const CURRENCIES: { code: string; label: string }[] = [
+  { code: 'INR', label: '₹ Indian Rupee' },
+  { code: 'USD', label: '$ US Dollar' },
+  { code: 'EUR', label: '€ Euro' },
+  { code: 'GBP', label: '£ British Pound' },
+];
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, setUser, logout } = useAuthStore();
+  const { colors, isDark, mode, setMode } = useTheme();
+  const {
+    hideBalancesDefault,
+    setHideBalancesDefault,
+    nemoVoice,
+    setNemoVoice,
+    soundEnabled,
+    setSoundEnabled,
+    hapticsEnabled,
+    setHapticsEnabled,
+  } = useAppPrefsStore();
 
+  const { user, setUser, logout } = useAuthStore();
+  const fetchDashboard = useFinanceStore((s) => s.fetchDashboard);
+  const { prefs, customReminders, fetchPrefs } = useNotificationStore();
+
+  const [profileSummary, setProfileSummary] = useState<ProfileSummary | null>(null);
   const [fullName, setFullName] = useState(user?.full_name || '');
   const [currency, setCurrency] = useState(user?.currency || 'INR');
-  const [prefs, setPrefs] = useState<NotificationPrefs>({
-    budget_reminders: true,
-    savings_reminders: true,
-    spending_alerts: true,
-    monthly_summary: true,
-    spending_alert_threshold: 80,
-  });
 
-  const [toast, setToast] = useState('');
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [currencyOpen, setCurrencyOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'clear_chats' | 'delete_account' | null>(null);
+  const [toast, setToast] = useState('');
+
+  useEffect(() => {
+    if (user) {
+      setFullName(user.full_name || '');
+      setCurrency(user.currency || 'INR');
+    }
+  }, [user]);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 3200);
+    setTimeout(() => setToast(''), 3000);
   };
 
   useFocusEffect(
     useCallback(() => {
-      apiRequest<NotificationPrefs>('/api/settings/notifications')
-        .then((data) => setPrefs(data))
+      if (!user) return;
+      fetchPrefs();
+      apiRequest<{ profile: ProfileSummary | null }>('/api/onboarding/profile')
+        .then((res) => setProfileSummary(res.profile))
         .catch(() => {});
-    }, [])
+    }, [fetchPrefs, user])
   );
 
-  const saveProfile = async () => {
-    if (!fullName.trim()) return;
+  const saveProfile = async (nextName?: string, nextCurr?: string) => {
+    const cleanName = (nextName ?? fullName).trim();
+    const cleanCurr = nextCurr ?? currency;
+    if (!cleanName) return;
     try {
       const res = await apiRequest<{ user: any }>('/api/settings/profile', {
         method: 'PUT',
-        body: JSON.stringify({ full_name: fullName.trim(), currency }),
+        body: JSON.stringify({ full_name: cleanName, currency: cleanCurr }),
       });
       setUser(res.user);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      showToast('Profile updated.');
+      setCurrency(cleanCurr);
+      setFullName(cleanName);
+      fetchDashboard();
+      setEditProfileOpen(false);
+      setCurrencyOpen(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      showToast('Saved changes.');
     } catch (err: any) {
       showToast(err.message || 'Could not update profile.');
-    }
-  };
-
-  const togglePref = async (key: keyof Omit<NotificationPrefs, 'spending_alert_threshold'>) => {
-    const next = { ...prefs, [key]: !prefs[key] };
-    setPrefs(next);
-    Haptics.selectionAsync();
-    try {
-      await apiRequest('/api/settings/notifications', {
-        method: 'PUT',
-        body: JSON.stringify(next),
-      });
-      await syncLocalReminderSchedules(next);
-    } catch {}
-  };
-
-  const triggerTestNotification = async () => {
-    try {
-      await scheduleDemoSpendingAlert(5);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      showToast('Alert scheduled! Close the app now — fires in 5 seconds.');
-    } catch (err: any) {
-      showToast(err.message || 'Permission required for notifications.');
     }
   };
 
   const executeConfirmedAction = async () => {
     const action = confirmAction;
     setConfirmAction(null);
-    if (action === 'clear_chats') {
-      await apiRequest('/api/chat/sessions', { method: 'DELETE' });
-      showToast('All Nemo conversation history cleared.');
-    } else if (action === 'delete_account') {
-      await apiRequest('/api/settings/account', { method: 'DELETE' });
-      await logout();
-      router.replace('/');
+    try {
+      if (action === 'clear_chats') {
+        await apiRequest('/api/chat/sessions', { method: 'DELETE' });
+        showToast('Conversation history cleared.');
+      } else if (action === 'delete_account') {
+        await apiRequest('/api/settings/account', { method: 'DELETE' });
+        await logout();
+        router.replace('/');
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Action failed. Please try again.');
     }
   };
 
@@ -120,160 +154,485 @@ export default function SettingsScreen() {
     router.replace('/');
   };
 
+  const initials = (user?.full_name || 'N')
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const activeAlertsCount = [
+    prefs.budget_reminders,
+    prefs.savings_reminders,
+    prefs.spending_alerts,
+    prefs.monthly_summary,
+  ].filter(Boolean).length;
+  const activeCustomCount = customReminders.filter((r) => r.enabled).length;
+
+  const profileSub = profileSummary
+    ? `Income ${formatCurrency(profileSummary.monthly_income || 0, currency, { compact: true })} · Saved ${formatCurrency(profileSummary.current_savings || 0, currency, { compact: true })}`
+    : 'Review or update onboarding answers';
+
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>Settings</Text>
+        <Text style={[styles.title, { color: colors.heroDark }]}>Settings</Text>
+
+        {/* Clean Account Identity Card (airy white in light mode, sleek slate in dark mode) */}
+        <Pressable
+          style={[
+            styles.accountCard,
+            {
+              backgroundColor: colors.surface,
+              borderColor: isDark ? colors.border : colors.bannerTealBorder,
+            },
+          ]}
+          onPress={() => setEditProfileOpen(true)}
+        >
+          <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
+            <Text style={[styles.avatarText, { color: colors.onPrimary }]}>{initials}</Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.accountName, { color: colors.heroDark }]} numberOfLines={1}>
+              {user?.full_name || 'Nemo Member'}
+            </Text>
+            <Text style={[styles.accountEmail, { color: colors.textSecondary }]} numberOfLines={1}>
+              {user?.email}
+            </Text>
+          </View>
+          <View style={[styles.editPill, { backgroundColor: colors.primarySoft }]}>
+            <Pencil size={12} color={colors.primaryDark} />
+            <Text style={[styles.editPillText, { color: colors.primaryDark }]}>Edit</Text>
+          </View>
+        </Pressable>
 
         {toast ? (
-          <View style={styles.toast}>
-            <Text style={styles.toastText}>{toast}</Text>
+          <View style={[styles.toast, { backgroundColor: colors.primary }]}>
+            <Text style={[styles.toastText, { color: colors.onPrimary }]}>{toast}</Text>
           </View>
         ) : null}
 
-        {/* Profile Information */}
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <UserIcon size={17} color={Colors.primary} />
-            <Text style={styles.cardTitle}>Profile Information</Text>
-          </View>
-          <Text style={styles.label}>Full Name</Text>
-          <TextInput style={styles.input} value={fullName} onChangeText={setFullName} />
-          <Text style={styles.label}>Email</Text>
-          <Text style={styles.readOnlyText}>{user?.email}</Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-            {['INR', 'USD', 'EUR', 'GBP'].map((c) => (
-              <Pressable
-                key={c}
-                style={[styles.currChip, currency === c && styles.currChipActive]}
-                onPress={() => setCurrency(c)}
-              >
-                <Text style={[styles.currText, currency === c && styles.currTextActive]}>{c}</Text>
-              </Pressable>
-            ))}
-          </View>
-          <Pressable style={styles.saveBtn} onPress={saveProfile}>
-            <Text style={styles.saveBtnText}>Save Profile</Text>
-          </Pressable>
-        </View>
-
-        {/* Financial Information */}
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <Sliders size={17} color={Colors.primary} />
-            <Text style={styles.cardTitle}>Financial Setup</Text>
-          </View>
-          <Pressable style={styles.rowItem} onPress={() => router.push('/(onboarding)')}>
-            <Text style={styles.rowText}>Edit Financial Profile & Onboarding Answers</Text>
-            <ChevronRight size={18} color={Colors.textMuted} />
-          </Pressable>
-          <Pressable style={styles.rowItem} onPress={() => router.push('/(onboarding)/statement')}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <FileText size={16} color={Colors.textSecondary} />
-              <Text style={styles.rowText}>Upload New Bank Statement PDF</Text>
+        {/* APPEARANCE & DISPLAY */}
+        <Text style={[styles.groupLabel, { color: colors.textMuted }]}>APPEARANCE & DISPLAY</Text>
+        <View style={[styles.groupCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          {/* Theme Mode Selector */}
+          <View style={styles.themeRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
+                {isDark ? <Moon size={16} color={colors.indigo} /> : <Sun size={16} color={colors.indigo} />}
+              </View>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Appearance</Text>
             </View>
-            <ChevronRight size={18} color={Colors.textMuted} />
-          </Pressable>
-        </View>
-
-        {/* Notification Preferences */}
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <Bell size={17} color={Colors.primary} />
-            <Text style={styles.cardTitle}>Reminders & Alerts</Text>
-          </View>
-
-          {(
-            [
-              ['budget_reminders', 'Monthly Budget Check-Ins'],
-              ['savings_reminders', 'Savings Goal Reminders'],
-              ['spending_alerts', 'Spending Limit Alerts (80%+)'],
-              ['monthly_summary', 'Monthly Financial Summary'],
-            ] as const
-          ).map(([key, label]) => (
-            <View key={key} style={styles.switchRow}>
-              <Text style={styles.rowText}>{label}</Text>
-              <Switch
-                value={prefs[key]}
-                onValueChange={() => togglePref(key)}
-                trackColor={{ true: Colors.primary, false: Colors.border }}
-              />
+            <View style={[styles.segPill, { backgroundColor: colors.surfaceMuted }]}>
+              {(['light', 'dark', 'system'] as ThemeMode[]).map((t) => {
+                const active = mode === t;
+                return (
+                  <Pressable
+                    key={t}
+                    style={[styles.segOpt, active && { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setMode(t);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.segOptText,
+                        { color: active ? colors.onPrimary : colors.textSecondary },
+                      ]}
+                    >
+                      {t === 'system' ? 'Auto' : t.charAt(0).toUpperCase() + t.slice(1)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
-          ))}
+          </View>
 
-          <Pressable style={styles.testNotifBtn} onPress={triggerTestNotification}>
-            <Text style={styles.testNotifText}>Send Test Spending Alert (5s delay)</Text>
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => setCurrencyOpen(true)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.successSoft }]}>
+              <Coins size={16} color={colors.success} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Currency</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {CURRENCIES.find((c) => c.code === currency)?.label || currency}
+              </Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <View style={[styles.row, { borderTopColor: colors.surfaceMuted }]}>
+            <View style={[styles.iconBox, { backgroundColor: colors.warningSoft }]}>
+              <EyeOff size={16} color={colors.warning} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Hide Balances on Open</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Mask amounts on dashboard launch</Text>
+            </View>
+            <Switch
+              value={hideBalancesDefault}
+              onValueChange={(v) => {
+                playFeedback('toggle');
+                setHideBalancesDefault(v);
+              }}
+              trackColor={{ true: colors.primary, false: colors.border }}
+            />
+          </View>
+
+          <View style={[styles.row, { borderTopColor: colors.surfaceMuted }]}>
+            <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
+              <Volume2 size={16} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Sound Effects</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Connect, disconnect & success chimes</Text>
+            </View>
+            <Switch
+              value={soundEnabled}
+              onValueChange={(v) => {
+                setSoundEnabled(v);
+                if (v) playFeedback('connect', true);
+              }}
+              trackColor={{ true: colors.primary, false: colors.border }}
+            />
+          </View>
+
+          <View style={[styles.row, { borderTopColor: colors.surfaceMuted }]}>
+            <View style={[styles.iconBox, { backgroundColor: colors.accentSoft }]}>
+              <Smartphone size={16} color={colors.accent} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Haptic Feedback</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Subtle vibration on taps & alerts</Text>
+            </View>
+            <Switch
+              value={hapticsEnabled}
+              onValueChange={(v) => {
+                setHapticsEnabled(v);
+                if (v) playFeedback('toggle', true);
+              }}
+              trackColor={{ true: colors.primary, false: colors.border }}
+            />
+          </View>
+        </View>
+
+        {/* MONEY & ALERTS */}
+        <Text style={[styles.groupLabel, { color: colors.textMuted }]}>MONEY & NOTIFICATIONS</Text>
+        <View style={[styles.groupCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Pressable
+            style={styles.row}
+            onPress={() => router.push('/notification-settings' as any)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
+              <Bell size={16} color={colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Notification Preferences</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {activeAlertsCount} active · Threshold {prefs.spending_alert_threshold}%
+              </Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => router.push('/notifications' as any)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.accentSoft }]}>
+              <Clock size={16} color={colors.accent} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Alerts Inbox & Reminders</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {activeCustomCount > 0 ? `${activeCustomCount} custom reminders active` : 'Add bill or goal reminders'}
+              </Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => router.push('/subscriptions' as any)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.dangerSoft }]}>
+              <Repeat size={16} color={colors.danger} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Subscriptions & Bills</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Track & trim recurring costs</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => router.push('/(onboarding)')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.surfaceMuted }]}>
+              <Sliders size={16} color={colors.heroDark} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Financial Profile</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>{profileSub}</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => router.push('/(onboarding)/statement')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.indigoSoft }]}>
+              <FileText size={16} color={colors.indigo} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Import Bank Statement PDF</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Auto-extract & review transactions</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
         </View>
 
-        {/* Data, Privacy & Account */}
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <Shield size={17} color={Colors.primary} />
-            <Text style={styles.cardTitle}>Privacy & Account</Text>
+        {/* AI & DATA */}
+        <Text style={[styles.groupLabel, { color: colors.textMuted }]}>NEMO AI & PRIVACY</Text>
+        <View style={[styles.groupCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.themeRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
+                <Mic size={16} color={colors.primary} />
+              </View>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Nemo Voice</Text>
+            </View>
+            <View style={[styles.segPill, { backgroundColor: colors.surfaceMuted }]}>
+              {(
+                [
+                  { id: 'en-US-AvaNeural', label: 'US' },
+                  { id: 'en-IN-NeerjaExpressiveNeural', label: 'India' },
+                ] as { id: NemoVoiceId; label: string }[]
+              ).map((v) => {
+                const active = nemoVoice === v.id;
+                return (
+                  <Pressable
+                    key={v.id}
+                    style={[styles.segOpt, active && { backgroundColor: colors.primary }]}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setNemoVoice(v.id);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.segOptText,
+                        { color: active ? colors.onPrimary : colors.textSecondary },
+                      ]}
+                    >
+                      {v.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
 
-          <Pressable style={styles.rowItem} onPress={() => setPrivacyOpen(true)}>
-            <Text style={styles.rowText}>Privacy & AI Data Policy</Text>
-            <ChevronRight size={18} color={Colors.textMuted} />
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => setPrivacyOpen(true)}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.successSoft }]}>
+              <Shield size={16} color={colors.success} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Privacy & AI Transparency</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>How Nemo uses your data</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
 
-          <Pressable style={styles.rowItem} onPress={() => setConfirmAction('clear_chats')}>
-            <Text style={styles.rowText}>Clear All Nemo Conversation History</Text>
-            <Trash2 size={16} color={Colors.warning} />
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => setConfirmAction('clear_chats')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.warningSoft }]}>
+              <Trash2 size={16} color={colors.warning} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Clear Chat History</Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>Delete all saved Nemo threads</Text>
+            </View>
+            <ChevronRight size={17} color={colors.textMuted} />
+          </Pressable>
+        </View>
+
+        {/* ACCOUNT & ABOUT */}
+        <Text style={[styles.groupLabel, { color: colors.textMuted }]}>ACCOUNT</Text>
+        <View style={[styles.groupCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.row}>
+            <View style={[styles.iconBox, { backgroundColor: colors.surfaceMuted }]}>
+              <Info size={16} color={colors.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.heroDark }]}>Nemo AI Version</Text>
+            </View>
+            <Text style={[styles.rowSub, { color: colors.textMuted, fontWeight: '700' }]}>v1.0.0</Text>
+          </View>
+
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={handleLogout}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.surfaceMuted }]}>
+              <LogOut size={16} color={colors.heroDark} />
+            </View>
+            <Text style={[styles.rowTitle, { color: colors.heroDark, flex: 1 }]}>Log Out</Text>
+            <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
 
-          <Pressable style={styles.rowItem} onPress={handleLogout}>
-            <Text style={[styles.rowText, { color: Colors.heroDark, fontWeight: '700' }]}>Log Out</Text>
-            <LogOut size={16} color={Colors.heroDark} />
-          </Pressable>
-
-          <Pressable style={styles.rowItem} onPress={() => setConfirmAction('delete_account')}>
-            <Text style={[styles.rowText, { color: Colors.danger, fontWeight: '700' }]}>Delete Account</Text>
-            <Trash2 size={16} color={Colors.danger} />
+          <Pressable
+            style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+            onPress={() => setConfirmAction('delete_account')}
+          >
+            <View style={[styles.iconBox, { backgroundColor: colors.dangerSoft }]}>
+              <Trash2 size={16} color={colors.danger} />
+            </View>
+            <Text style={[styles.rowTitle, { color: colors.danger, flex: 1 }]}>Delete Account</Text>
+            <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
         </View>
       </ScrollView>
 
-      {/* Privacy Modal */}
-      <Modal visible={privacyOpen} transparent animationType="fade" onRequestClose={() => setPrivacyOpen(false)}>
+      {/* Edit Profile Modal */}
+      <Modal
+        visible={editProfileOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditProfileOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
-          <View style={styles.dialog}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
             <View style={styles.dialogHead}>
-              <Text style={styles.dialogTitle}>Privacy & AI Transparency</Text>
-              <Pressable onPress={() => setPrivacyOpen(false)}><X size={20} color={Colors.textSecondary} /></Pressable>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Edit Profile</Text>
+              <Pressable onPress={() => setEditProfileOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
             </View>
-            <Text style={styles.dialogBody}>
-              • Your transactions, budgets, and profile are stored securely in your private account and used solely to personalize Nemo's financial answers.{'\n\n'}
-              • Bank PDF statements are parsed in memory to extract transactions—you review and approve every line before saving.{'\n\n'}
-              • Nemo is grounded strictly in your recorded data and distinguishes Actual transactions from onboarding Estimates.{'\n\n'}
-              • You can wipe your conversation history or delete your entire account at any time.
-            </Text>
-            <Pressable style={styles.saveBtn} onPress={() => setPrivacyOpen(false)}>
-              <Text style={styles.saveBtnText}>Got It</Text>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Full Name</Text>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              value={fullName}
+              onChangeText={setFullName}
+              placeholder="Your name"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Email (read-only)</Text>
+            <Text style={[styles.rowSub, { color: colors.textMuted, marginBottom: 4 }]}>{user?.email}</Text>
+            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => saveProfile()}>
+              <Text style={[styles.saveBtnText, { color: isDark ? '#0B162C' : '#FFF' }]}>Save Changes</Text>
             </Pressable>
           </View>
         </View>
       </Modal>
 
-      {/* Custom Confirmation Modal */}
-      <Modal visible={confirmAction !== null} transparent animationType="fade" onRequestClose={() => setConfirmAction(null)}>
+      {/* Currency Picker Modal */}
+      <Modal
+        visible={currencyOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCurrencyOpen(false)}
+      >
         <View style={styles.modalBackdrop}>
-          <View style={styles.dialog}>
-            <Text style={styles.dialogTitle}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <View style={styles.dialogHead}>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Display Currency</Text>
+              <Pressable onPress={() => setCurrencyOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            {CURRENCIES.map((c) => {
+              const active = currency === c.code;
+              return (
+                <Pressable
+                  key={c.code}
+                  style={[
+                    styles.currOption,
+                    { backgroundColor: active ? colors.primarySoft : colors.bg, borderColor: active ? colors.primary : colors.border },
+                  ]}
+                  onPress={() => saveProfile(undefined, c.code)}
+                >
+                  <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
+                    {c.label}
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: active ? colors.primaryDark : colors.textMuted }}>
+                    {c.code}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Privacy Modal */}
+      <Modal
+        visible={privacyOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPrivacyOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <View style={styles.dialogHead}>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Privacy & AI Transparency</Text>
+              <Pressable onPress={() => setPrivacyOpen(false)}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
+              • Your transactions, budgets, and profile are stored privately and used solely to personalize Nemo's financial answers.{'\n\n'}
+              • Bank PDF statements are parsed in memory — you review and approve every line before saving.{'\n\n'}
+              • Nemo is grounded strictly in your recorded data and distinguishes Actual transactions from onboarding Estimates.{'\n\n'}
+              • You can wipe your conversation history or delete your entire account at any time.
+            </Text>
+            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => setPrivacyOpen(false)}>
+              <Text style={[styles.saveBtnText, { color: isDark ? '#0B162C' : '#FFF' }]}>Got It</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Confirmation Modal */}
+      <Modal
+        visible={confirmAction !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmAction(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>
               {confirmAction === 'delete_account' ? 'Delete Account?' : 'Clear All Chat History?'}
             </Text>
-            <Text style={styles.dialogBody}>
+            <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
               {confirmAction === 'delete_account'
                 ? 'This permanently removes your financial profile, transactions, budgets, and Nemo conversations.'
-                : 'This deletes all saved conversations with Nemo. Your transactions and budgets will remain untouched.'}
+                : 'This deletes all saved conversations with Nemo. Your transactions and budgets stay untouched.'}
             </Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable style={styles.cancelBtn} onPress={() => setConfirmAction(null)}>
-                <Text style={styles.cancelBtnText}>Cancel</Text>
+              <Pressable
+                style={[styles.cancelBtn, { backgroundColor: colors.surfaceMuted }]}
+                onPress={() => setConfirmAction(null)}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.text }]}>Cancel</Text>
               </Pressable>
-              <Pressable style={styles.dangerBtn} onPress={executeConfirmedAction}>
-                <Text style={styles.saveBtnText}>Confirm</Text>
+              <Pressable
+                style={[styles.dangerBtn, { backgroundColor: colors.danger }]}
+                onPress={executeConfirmedAction}
+              >
+                <Text style={[styles.saveBtnText, { color: '#FFF' }]}>Confirm</Text>
               </Pressable>
             </View>
           </View>
@@ -284,34 +643,112 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: Colors.bg },
-  scroll: { padding: Spacing.lg, gap: 14, paddingBottom: 36 },
-  title: { fontSize: 22, fontWeight: '800', color: Colors.text },
-  toast: { backgroundColor: Colors.heroDark, padding: 12, borderRadius: Radius.md },
-  toastText: { color: '#FFF', fontSize: 13, fontWeight: '600', textAlign: 'center' },
-  card: { backgroundColor: Colors.surface, borderRadius: Radius.lg, padding: 16, borderWidth: 1, borderColor: Colors.border, gap: 10 },
-  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 },
-  cardTitle: { fontSize: 15, fontWeight: '800', color: Colors.text },
-  label: { fontSize: 12, fontWeight: '700', color: Colors.textSecondary },
-  readOnlyText: { fontSize: 14, color: Colors.textMuted },
-  input: { backgroundColor: Colors.bg, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.md, paddingHorizontal: 14, paddingVertical: 11, fontSize: 14, color: Colors.text },
-  currChip: { backgroundColor: Colors.bg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.full },
-  currChipActive: { backgroundColor: Colors.heroDark, borderColor: Colors.heroDark },
-  currText: { fontSize: 12, fontWeight: '700', color: Colors.text },
-  currTextActive: { color: '#FFF' },
-  saveBtn: { backgroundColor: Colors.primary, paddingVertical: 13, borderRadius: Radius.md, alignItems: 'center', marginTop: 4 },
-  saveBtnText: { color: '#FFF', fontSize: 14, fontWeight: '700' },
-  rowItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, borderTopWidth: 1, borderTopColor: Colors.surfaceMuted },
-  switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6, borderTopWidth: 1, borderTopColor: Colors.surfaceMuted },
-  rowText: { fontSize: 14, fontWeight: '600', color: Colors.text, flex: 1 },
-  testNotifBtn: { backgroundColor: Colors.primarySoft, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center', marginTop: 4 },
-  testNotifText: { color: Colors.primary, fontSize: 13, fontWeight: '800' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', padding: Spacing.lg },
-  dialog: { backgroundColor: Colors.surface, borderRadius: Radius.lg, padding: 20, gap: 14 },
+  container: { flex: 1 },
+  scroll: { paddingHorizontal: 16, paddingTop: Spacing.md, gap: 10, paddingBottom: 120 },
+  title: { fontSize: 25, fontWeight: '800', letterSpacing: -0.4, marginBottom: 2 },
+
+  accountCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 15,
+    borderRadius: 22,
+    borderWidth: 1,
+    marginBottom: 4,
+    ...Shadow.card,
+  },
+  avatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: '#0EA5A4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#FFF', fontSize: 17, fontWeight: '800' },
+  accountName: { color: '#FFF', fontSize: 16.5, fontWeight: '800' },
+  accountEmail: { color: '#94A3B8', fontSize: 12, marginTop: 1 },
+  editPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(94,234,212,0.16)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+  },
+  editPillText: { color: '#5EEAD4', fontSize: 12, fontWeight: '800' },
+
+  toast: {
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: Radius.full,
+    alignSelf: 'center',
+  },
+  toastText: { fontSize: 12.5, fontWeight: '800' },
+
+  groupLabel: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8, marginTop: 6, marginLeft: 4 },
+  groupCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    overflow: 'hidden',
+    ...Shadow.card,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: 'transparent',
+  },
+  themeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  iconBox: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  rowTitle: { fontSize: 14, fontWeight: '700' },
+  rowSub: { fontSize: 11.5, marginTop: 1 },
+
+  segPill: { flexDirection: 'row', padding: 3, borderRadius: Radius.full, gap: 2 },
+  segOpt: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: Radius.full },
+  segOptText: { fontSize: 11, fontWeight: '800' },
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2,6,23,0.6)',
+    justifyContent: 'center',
+    padding: Spacing.lg,
+  },
+  dialog: { borderRadius: 24, padding: 20, gap: 11 },
   dialogHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  dialogTitle: { fontSize: 17, fontWeight: '800', color: Colors.text },
-  dialogBody: { fontSize: 13, lineHeight: 20, color: Colors.textSecondary },
-  cancelBtn: { flex: 1, backgroundColor: Colors.surfaceMuted, paddingVertical: 13, borderRadius: Radius.md, alignItems: 'center' },
-  cancelBtnText: { color: Colors.text, fontWeight: '700' },
-  dangerBtn: { flex: 1, backgroundColor: Colors.danger, paddingVertical: 13, borderRadius: Radius.md, alignItems: 'center' },
+  dialogTitle: { fontSize: 18, fontWeight: '800' },
+  dialogBody: { fontSize: 13.5, lineHeight: 20 },
+  label: { fontSize: 12, fontWeight: '700' },
+  input: {
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14.5,
+  },
+  currOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+  },
+  saveBtn: { paddingVertical: 14, borderRadius: Radius.full, alignItems: 'center', marginTop: 4 },
+  saveBtnText: { fontSize: 14.5, fontWeight: '800' },
+  cancelBtn: { flex: 1, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' },
+  cancelBtnText: { fontWeight: '700' },
+  dangerBtn: { flex: 1, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' },
 });

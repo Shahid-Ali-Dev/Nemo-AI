@@ -1,32 +1,59 @@
 // mobile/src/services/api.ts
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 
 function resolveApiBaseUrl(): string {
   // 1. Production / EAS APK always uses the Render URL from eas.json
   if (process.env.EXPO_PUBLIC_API_URL) {
-    return process.env.EXPO_PUBLIC_API_URL;
+    return process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
   }
-  // 2. Local dev: grab the same LAN IP Expo Go is already using ("192.168.1.37")
+
+  // 2. Web browser local dev
+  if (Platform.OS === 'web') {
+    return 'http://localhost:8000';
+  }
+
+  // 3. Local dev on physical phone: grab the LAN IP Expo Go is using (e.g. "192.168.1.37")
   const hostUri =
     Constants.expoConfig?.hostUri ||
     (Constants as any).manifest2?.extra?.expoGo?.debuggerHost;
   if (hostUri) {
     const lanIp = hostUri.split(':')[0];
-    return `http://${lanIp}:8000`;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(lanIp)) {
+      return `http://${lanIp}:8000`;
+    }
   }
-  // 3. Fallback for Android Emulator
-  return 'http://10.0.2.2:8000';
+
+  // 4. Fallback for Android Emulator (or iOS Simulator)
+  return Platform.OS === 'android' ? 'http://10.0.2.2:8000' : 'http://localhost:8000';
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
 const TOKEN_KEY = 'nemo_auth_token';
 
-export async function getStoredToken() {
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+let handlingUnauthorized = false;
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  unauthorizedHandler = handler;
+}
+
+export async function getStoredToken(): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+  }
   return SecureStore.getItemAsync(TOKEN_KEY);
 }
 
-export async function setStoredToken(token: string | null) {
+export async function setStoredToken(token: string | null): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof localStorage === 'undefined') return;
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+    return;
+  }
   if (token) {
     await SecureStore.setItemAsync(TOKEN_KEY, token);
   } else {
@@ -34,25 +61,114 @@ export async function setStoredToken(token: string | null) {
   }
 }
 
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+  skipAuthRedirect?: boolean;
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
   const token = await getStoredToken();
+  const isForm = options.body instanceof FormData;
+  const timeoutMs = options.timeoutMs ?? (isForm ? 45000 : 20000);
+
   const headers: Record<string, string> = {
-    ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+    ...(isForm ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers as Record<string, string>),
   };
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    clearTimeout(timer);
+    if (err?.name === 'AbortError') {
+      throw new Error(
+        'Server is taking too long to respond (it may be waking up). Please try again.'
+      );
+    }
+    throw new Error('Network error — check your connection or make sure the Nemo server is running.');
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = await response.json().catch(() => ({}));
+
+  if (response.status === 401) {
+    const serverMsg = data.detail || 'Session expired. Please log in again.';
+    // Only clear token & redirect if this request used the CURRENT stored token
+    if (!options.skipAuthRedirect && token && !handlingUnauthorized) {
+      const currentToken = await getStoredToken();
+      if (currentToken && currentToken === token) {
+        handlingUnauthorized = true;
+        try {
+          await setStoredToken(null);
+          unauthorizedHandler?.();
+        } finally {
+          setTimeout(() => {
+            handlingUnauthorized = false;
+          }, 800);
+        }
+      }
+    }
+    const err = new Error(serverMsg) as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+
   if (!response.ok) {
-    throw new Error(data.detail || `Request failed (${response.status})`);
+    const err = new Error(data.detail || `Request failed (${response.status})`) as Error & {
+      status?: number;
+    };
+    err.status = response.status;
+    throw err;
   }
   return data as T;
+}
+
+/** Gently wakes up Render/cloud free-tier backends on app launch */
+export function warmBackend(): void {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  fetch(`${API_BASE_URL}/health`, { signal: controller.signal })
+    .catch(() => {})
+    .finally(() => clearTimeout(timer));
+}
+
+/**
+ * Cross-platform file attachment helper for FormData.
+ * Uses a real Blob/File on Web (where RN's `{ uri, name, type }` object is ignored)
+ * and the standard descriptor object on iOS/Android.
+ */
+export async function appendFileToFormData(
+  form: FormData,
+  field: string,
+  asset: { uri: string; name: string; type: string; file?: Blob | File }
+): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (asset.file) {
+      form.append(field, asset.file, asset.name);
+      return;
+    }
+    const res = await fetch(asset.uri);
+    const blob = await res.blob();
+    const typedBlob = blob.type ? blob : new Blob([blob], { type: asset.type });
+    form.append(field, typedBlob, asset.name);
+    return;
+  }
+  form.append(field, {
+    uri: asset.uri,
+    name: asset.name,
+    type: asset.type,
+  } as any);
 }

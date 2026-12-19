@@ -1,4 +1,5 @@
 # backend/app/services/finance_service.py
+import calendar
 import json
 from datetime import date
 import asyncpg
@@ -318,4 +319,92 @@ async def compute_financial_snapshot(
         "savings_goals": goals_list,
         "financial_goals_tags": financial_goals_tags,
         "insights": insights[:3],
+    }
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    idx = (year * 12 + (month - 1)) + delta
+    return idx // 12, (idx % 12) + 1
+
+
+async def compute_monthly_trends(
+    conn: asyncpg.Connection, user_id: str, months: int = 6
+) -> dict:
+    today = date.today()
+    months = max(2, min(months, 12))
+    month_keys = []
+    for delta in range(-(months - 1), 1):
+        y, m = _shift_month(today.year, today.month, delta)
+        month_keys.append(f"{y:04d}-{m:02d}")
+
+    rows = await conn.fetch(
+        """
+        SELECT to_char(txn_date, 'YYYY-MM') AS mk, type, COALESCE(SUM(amount), 0) AS total
+        FROM transactions
+        WHERE user_id = $1 AND to_char(txn_date, 'YYYY-MM') = ANY($2::text[])
+        GROUP BY mk, type
+        """,
+        user_id,
+        month_keys,
+    )
+
+    by_month: dict[str, dict[str, float]] = {mk: {"income": 0.0, "expenses": 0.0} for mk in month_keys}
+    for r in rows:
+        mk = r["mk"]
+        if mk in by_month:
+            if r["type"] == "income":
+                by_month[mk]["income"] = round(float(r["total"]), 2)
+            else:
+                by_month[mk]["expenses"] = round(float(r["total"]), 2)
+
+    # Pull profile estimates only for the current month if no actuals exist
+    profile = await conn.fetchrow(
+        "SELECT monthly_income, additional_income, estimated_expenses FROM financial_profiles WHERE user_id = $1",
+        user_id,
+    )
+    est_income = 0.0
+    est_exp = 0.0
+    if profile:
+        est_income = float(profile["monthly_income"] or 0) + float(profile["additional_income"] or 0)
+        raw_est = _parse_json(profile["estimated_expenses"], {})
+        est_exp = round(sum(float(v or 0) for v in raw_est.values() if float(v or 0) > 0), 2)
+
+    series = []
+    month_short = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    curr_mk = today.strftime("%Y-%m")
+    for mk in month_keys:
+        inc = by_month[mk]["income"]
+        exp = by_month[mk]["expenses"]
+        has_actual = (inc > 0 or exp > 0)
+        if mk == curr_mk:
+            if inc == 0 and est_income > 0:
+                inc = round(est_income, 2)
+            if exp == 0 and est_exp > 0:
+                exp = round(est_exp, 2)
+        m_num = int(mk.split("-")[1])
+        series.append(
+            {
+                "month_key": mk,
+                "label": month_short[m_num - 1],
+                "income": inc,
+                "expenses": exp,
+                "savings": round(inc - exp, 2),
+                "has_actual": has_actual,
+            }
+        )
+
+    curr = series[-1]
+    prev = series[-2] if len(series) >= 2 else {"income": 0, "expenses": 0, "savings": 0}
+    expense_delta_pct = (
+        round(((curr["expenses"] - prev["expenses"]) / prev["expenses"]) * 100, 1)
+        if prev["expenses"] > 0
+        else None
+    )
+    savings_delta = round(curr["savings"] - prev["savings"], 2) if (prev["income"] > 0 or prev["expenses"] > 0) else None
+
+    return {
+        "months": series,
+        "expense_delta_pct": expense_delta_pct,
+        "savings_delta": savings_delta,
+        "days_left_in_month": max(calendar.monthrange(today.year, today.month)[1] - today.day + 1, 1),
     }

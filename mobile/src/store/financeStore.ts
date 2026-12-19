@@ -1,7 +1,8 @@
 // mobile/src/store/financeStore.ts
 import { create } from 'zustand';
-import { apiRequest } from '../services/api';
+import { apiRequest, getStoredToken } from '../services/api';
 import { NemoMood } from '../components/NemoMascot';
+import { MonthlyTrendPoint } from '../components/TrendChart';
 
 export interface TransactionItem {
   id: string;
@@ -78,12 +79,22 @@ export interface DashboardData {
   category_budgets: BudgetItem[];
   expense_breakdown: BreakdownSlice[];
   recent_transactions: TransactionItem[];
+  recurring_transactions?: TransactionItem[];
   savings_goals: SavingsGoalItem[];
+  financial_goals_tags?: string[];
   insights: InsightCard[];
+}
+
+export interface TrendsData {
+  months: MonthlyTrendPoint[];
+  expense_delta_pct: number | null;
+  savings_delta: number | null;
+  days_left_in_month: number;
 }
 
 interface FinanceState {
   dashboard: DashboardData | null;
+  trends: TrendsData | null;
   transactions: TransactionItem[];
   loading: boolean;
   error: string | null;
@@ -91,13 +102,15 @@ interface FinanceState {
 
   setSelectedMonth: (month: string) => void;
   fetchDashboard: (month?: string) => Promise<void>;
+  fetchTrends: (months?: number) => Promise<void>;
   fetchTransactions: (filters?: { type?: string; category?: string; month?: string }) => Promise<void>;
   addTransaction: (payload: Omit<TransactionItem, 'id' | 'source' | 'is_actual'>) => Promise<void>;
   updateTransaction: (id: string, payload: Omit<TransactionItem, 'id' | 'source' | 'is_actual'>) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   upsertBudget: (category: string, monthlyLimit: number) => Promise<void>;
   deleteBudget: (id: string) => Promise<void>;
-  createGoal: (name: string, targetAmount: number, currentAmount: number) => Promise<void>;
+  createGoal: (name: string, targetAmount: number, currentAmount: number, targetDate?: string | null) => Promise<void>;
+  updateGoal: (id: string, payload: { name?: string; target_amount?: number; current_amount?: number; target_date?: string | null }) => Promise<void>;
   contributeGoal: (id: string, addAmount: number) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
 }
@@ -109,6 +122,7 @@ const currentMonthKey = () => {
 
 export const useFinanceStore = create<FinanceState>((set, get) => ({
   dashboard: null,
+  trends: null,
   transactions: [],
   loading: false,
   error: null,
@@ -120,6 +134,8 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
   },
 
   fetchDashboard: async (month) => {
+    const token = await getStoredToken();
+    if (!token) return;
     const targetMonth = month || get().selectedMonth;
     set({ loading: !get().dashboard, error: null });
     try {
@@ -130,7 +146,18 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     }
   },
 
+  fetchTrends: async (months = 6) => {
+    const token = await getStoredToken();
+    if (!token) return;
+    try {
+      const data = await apiRequest<TrendsData>(`/api/finance/trends?months=${months}`);
+      set({ trends: data });
+    } catch {}
+  },
+
   fetchTransactions: async (filters) => {
+    const token = await getStoredToken();
+    if (!token) return;
     const params = new URLSearchParams();
     if (filters?.type && filters.type !== 'all') params.append('type', filters.type);
     if (filters?.category && filters.category !== 'All') params.append('category', filters.category);
@@ -220,10 +247,23 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     await get().fetchDashboard();
   },
 
-  createGoal: async (name, targetAmount, currentAmount) => {
+  createGoal: async (name, targetAmount, currentAmount, targetDate) => {
     await apiRequest('/api/finance/goals', {
       method: 'POST',
-      body: JSON.stringify({ name, target_amount: targetAmount, current_amount: currentAmount }),
+      body: JSON.stringify({
+        name,
+        target_amount: targetAmount,
+        current_amount: currentAmount,
+        ...(targetDate ? { target_date: targetDate } : {}),
+      }),
+    });
+    await get().fetchDashboard();
+  },
+
+  updateGoal: async (id, payload) => {
+    await apiRequest(`/api/finance/goals/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     });
     await get().fetchDashboard();
   },

@@ -1,10 +1,28 @@
 # backend/app/services/agent_service.py
+import calendar
 import json
 from datetime import date
 import asyncpg
 from groq import AsyncGroq
 from app.core.config import settings
 from app.services.finance_service import compute_financial_snapshot
+
+CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+
+
+def _sym(currency: str | None) -> str:
+    return CURRENCY_SYMBOLS.get((currency or "INR").upper(), "₹")
+
+
+def _parse_json_safe(val, default):
+    if val is None:
+        return default
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return default
+    return val
 
 groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY)
 
@@ -143,6 +161,7 @@ async def _execute_tool(
 ) -> tuple[dict, dict]:
     """Executes one DB tool and returns (llm_tool_result, ui_action_card)."""
     month_key = date.today().strftime("%Y-%m")
+    sym = _sym(snapshot.get("currency"))
 
     if tool_name == "log_transaction":
         txn_type = "income" if args.get("type") == "income" else "expense"
@@ -176,8 +195,9 @@ async def _execute_tool(
         card = {
             "tool": tool_name,
             "status": "success",
-            "title": f"Logged {'Income' if txn_type == 'income' else 'Expense'}: ₹{amount:,.0f}",
+            "title": f"Logged {'Income' if txn_type == 'income' else 'Expense'}: {sym}{amount:,.0f}",
             "subtitle": f"{description} · {category} · {parsed_date.isoformat()}",
+            "entity_id": str(row["id"]),
         }
         return {"ok": True, "transaction_id": str(row["id"]), **card}, card
 
@@ -201,7 +221,7 @@ async def _execute_tool(
             "tool": tool_name,
             "status": "success",
             "title": f"Updated {label}",
-            "subtitle": f"New monthly limit: ₹{limit_amt:,.0f} ({month_key})",
+            "subtitle": f"New monthly limit: {sym}{limit_amt:,.0f} ({month_key})",
         }
         return {"ok": True, **card}, card
 
@@ -232,7 +252,7 @@ async def _execute_tool(
                 "tool": tool_name,
                 "status": "success",
                 "title": f"Updated Goal: {existing['name']}",
-                "subtitle": f"₹{new_curr:,.0f} / ₹{new_target:,.0f} saved",
+                "subtitle": f"{sym}{new_curr:,.0f} / {sym}{new_target:,.0f} saved",
             }
         else:
             target = float(args.get("target_amount") or 50000)
@@ -248,7 +268,7 @@ async def _execute_tool(
                 "tool": tool_name,
                 "status": "success",
                 "title": f"Created Goal: {name}",
-                "subtitle": f"Target ₹{target:,.0f} · Starting at ₹{curr:,.0f}",
+                "subtitle": f"Target {sym}{target:,.0f} · Starting at {sym}{curr:,.0f}",
             }
         return {"ok": True, **card}, card
 
@@ -272,7 +292,7 @@ async def _execute_tool(
             user_id,
             val,
         )
-        display_val = f"₹{val:,.0f}" if is_numeric else val
+        display_val = f"{sym}{val:,.0f}" if is_numeric else val
         card = {
             "tool": tool_name,
             "status": "success",
@@ -304,11 +324,11 @@ async def _execute_tool(
         card = {
             "tool": tool_name,
             "status": status_tag,
-            "title": f"Affordability Check: {item_name} (₹{cost:,.0f})",
+            "title": f"Affordability Check: {item_name} ({sym}{cost:,.0f})",
             "subtitle": (
-                f"Safe to buy · ₹{after_purchase:,.0f} left this month"
+                f"Safe to buy · {sym}{after_purchase:,.0f} left this month"
                 if after_purchase >= 0
-                else f"Exceeds monthly safe balance by ₹{abs(after_purchase):,.0f}"
+                else f"Exceeds monthly safe balance by {sym}{abs(after_purchase):,.0f}"
             ),
         }
         return {
@@ -329,39 +349,93 @@ async def run_nemo_agent(
     session_id: str,
     user_message: str,
 ) -> dict:
-    # 1. Load live financial snapshot & prior conversation context
+    # 1. Load live financial snapshot, profile context & prior conversation context
     snapshot = await compute_financial_snapshot(conn, user_id)
+    sym = _sym(snapshot.get("currency"))
+
+    profile_row = await conn.fetchrow(
+        "SELECT age_range, employment_status, occupation, pay_frequency, other_commitments, financial_goals, financial_challenges, statement_uploaded FROM financial_profiles WHERE user_id = $1",
+        user_id,
+    )
+    user_profile_meta = (
+        {
+            "age_range": profile_row["age_range"],
+            "employment_status": profile_row["employment_status"],
+            "occupation": profile_row["occupation"],
+            "pay_frequency": profile_row["pay_frequency"],
+            "other_commitments": float(profile_row["other_commitments"] or 0),
+            "financial_goals": _parse_json_safe(profile_row["financial_goals"], []),
+            "financial_challenges": _parse_json_safe(profile_row["financial_challenges"], []),
+            "bank_statement_uploaded": bool(profile_row["statement_uploaded"]),
+        }
+        if profile_row
+        else {}
+    )
 
     history_rows = await conn.fetch(
         """
         SELECT role, content FROM chat_messages
         WHERE session_id = $1
         ORDER BY created_at DESC
-        LIMIT 12
+        LIMIT 16
         """,
         session_id,
     )
     history = [{"role": r["role"], "content": r["content"]} for r in reversed(history_rows)]
 
-    # Lightweight cross-session memory: last 3 other thread titles/snippets
+    # Cross-session memory: last 3 other conversations with their latest user/assistant snippet
     other_threads = await conn.fetch(
         """
-        SELECT title, updated_at FROM chat_sessions
-        WHERE user_id = $1 AND id <> $2
-        ORDER BY updated_at DESC
+        SELECT s.title, s.updated_at,
+               (SELECT content FROM chat_messages m WHERE m.session_id = s.id AND m.role = 'user' ORDER BY created_at DESC LIMIT 1) AS last_q,
+               (SELECT content FROM chat_messages m WHERE m.session_id = s.id AND m.role = 'assistant' ORDER BY created_at DESC LIMIT 1) AS last_a
+        FROM chat_sessions s
+        WHERE s.user_id = $1 AND s.id <> $2
+        ORDER BY s.updated_at DESC
         LIMIT 3
         """,
         user_id,
         session_id,
     )
-    past_topics = [f"- {t['title']} ({t['updated_at'].strftime('%b %d')})" for t in other_threads]
+    past_topics = []
+    for t in other_threads:
+        line = f"- **{t['title']}** ({t['updated_at'].strftime('%b %d')})"
+        if t["last_q"]:
+            line += f" — user asked: \"{(t['last_q'] or '')[:80]}\""
+        if t["last_a"]:
+            line += f" | Nemo noted: \"{(t['last_a'] or '')[:100]}\""
+        past_topics.append(line)
+
+    # Deterministic derived metrics so the LLM never does sloppy arithmetic
+    today = date.today()
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    days_left = max(days_in_month - today.day + 1, 1)
+    summary = snapshot["summary"]
+    total_income = float(summary["total_income"] or 0)
+    total_expenses = float(summary["total_expenses"] or 0)
+    avail_balance = float(summary["available_balance"] or 0)
+    overall_budget = snapshot.get("overall_budget")
+    safe_pool = min(avail_balance, float(overall_budget["remaining"])) if overall_budget else avail_balance
+    recurring_total = round(sum(float(t["amount"]) for t in snapshot["recurring_transactions"]), 2)
+    derived_metrics = {
+        "currency_symbol": sym,
+        "days_left_in_month": days_left,
+        "savings_rate_pct": round(((total_income - total_expenses) / total_income) * 100, 1) if total_income > 0 else 0.0,
+        "debt_to_income_pct": round((float(summary["monthly_debt_repayment"] or 0) / total_income) * 100, 1) if total_income > 0 else 0.0,
+        "safe_daily_spend": round(max(safe_pool, 0.0) / days_left, 2),
+        "total_recurring_monthly": recurring_total,
+        "total_category_budget_caps": round(sum(float(b["monthly_limit"]) for b in snapshot["category_budgets"]), 2),
+    }
 
     compact_context = {
         "user_name": snapshot["user_name"],
         "currency": snapshot["currency"],
+        "currency_symbol": sym,
         "month": snapshot["month_key"],
-        "summary": snapshot["summary"],
-        "overall_budget": snapshot["overall_budget"],
+        "profile": user_profile_meta,
+        "summary": summary,
+        "derived_metrics": derived_metrics,
+        "overall_budget": overall_budget,
         "category_budgets": snapshot["category_budgets"],
         "expense_breakdown": snapshot["expense_breakdown"],
         "recurring_subscriptions": [
@@ -369,19 +443,30 @@ async def run_nemo_agent(
             for t in snapshot["recurring_transactions"]
         ],
         "savings_goals": snapshot["savings_goals"],
-        "recent_transactions": snapshot["recent_transactions"][:5],
+        "recent_transactions": snapshot["recent_transactions"][:10],
     }
 
-    system_prompt = f"""You are Nemo, a friendly, sharp, personal finance AI companion.
-Today's date is {date.today().isoformat()}.
+    system_prompt = f"""You are Nemo, a sharp, friendly, trustworthy personal finance AI companion.
+Today's date is {today.isoformat()} ({days_left} days left in this month). Always format money with `{sym}` (user currency: {snapshot['currency']}).
 
-STRICT GROUNDING RULES:
-1. Base EVERY number exclusively on the live Financial Snapshot JSON below. NEVER invent transactions, balances, or percentages.
-2. Clearly note when a figure is marked 'estimated' vs 'actual'. If required data is missing, ask a brief clarifying question instead of guessing.
-3. When the user asks to log an expense/income, change a budget, create/contribute to a savings goal, update profile numbers, or check if they can afford something, IMMEDIATELY call the matching tool.
-4. Keep replies concise (2–4 punchy sentences or short bullets), warm, and practical — suitable for both reading and voice playback. Avoid generic motivational fluff. End with one helpful next step when relevant.
+STRICT GROUNDING & ACCURACY RULES:
+1. Use **ONLY** figures present in the LIVE FINANCIAL SNAPSHOT JSON below. NEVER invent transactions, merchants, balances, or percentages.
+2. Always distinguish provenance accurately: label figures as `(actual)`, `(estimated)`, or `(calculated)` when reporting income, expenses, or balance.
+3. Rely on `derived_metrics` for percentages, daily spend, and recurring totals instead of estimating mentally.
+4. When data is missing (e.g., no transactions or no budget set), say so clearly and ask one crisp clarifying question or offer to set it up.
+5. Whenever the user asks to log income/expenses, update budgets, create/contribute to savings goals, update profile numbers, or check affordability, IMMEDIATELY invoke the matching tool.
 
-RECENT PAST CONVERSATIONS:
+MARKDOWN FORMATTING RULES (VERY IMPORTANT):
+- Format answers with clean, scannable **Markdown** so they look great on mobile:
+  - Start with a concise **1–2 line direct answer** (headline + bold key figure).
+  - Use a compact **Markdown table** (`| Category | Amount | Share |`) whenever comparing 2+ categories, budgets, goals, or subscriptions.
+  - Use `### Section` headings sparingly for multi-part answers.
+  - Use concise `-` bullet points for action steps or highlights.
+  - Use a single `> Tip:` or `> Heads up:` blockquote for the #1 takeaway or warning.
+  - Never write dense paragraphs or generic motivational fluff. Keep it crisp, personal, and tied to their goals/challenges.
+  - End with **1 specific next step** the user can ask you to execute right now (e.g., "Want me to set a {sym}... budget?").
+
+RECENT PAST CONVERSATIONS (cross-session memory):
 {chr(10).join(past_topics) if past_topics else 'None yet.'}
 
 LIVE FINANCIAL SNAPSHOT JSON:
@@ -395,8 +480,8 @@ LIVE FINANCIAL SNAPSHOT JSON:
         messages=messages,
         tools=NEMO_TOOLS,
         tool_choice="auto",
-        temperature=0.3,
-        max_tokens=500,
+        temperature=0.25,
+        max_tokens=900,
     )
     assistant_msg = first_resp.choices[0].message
     tool_actions: list[dict] = []
@@ -442,8 +527,8 @@ LIVE FINANCIAL SNAPSHOT JSON:
         second_resp = await groq_client.chat.completions.create(
             model=settings.GROQ_MODEL,
             messages=messages,
-            temperature=0.3,
-            max_tokens=450,
+            temperature=0.25,
+            max_tokens=850,
         )
         reply_text = (second_resp.choices[0].message.content or "").strip()
     else:
@@ -460,9 +545,27 @@ LIVE FINANCIAL SNAPSHOT JSON:
     elif any(w in reply_text.lower() for w in ("great", "nice", "on track", "saved", "comfortable")):
         mood = "happy"
 
+    # 5. Smart contextual follow-up chips (grounded & deterministic)
+    follow_ups: list[str] = []
+    if any(a["tool"] == "log_transaction" for a in tool_actions):
+        follow_ups.append("How much do I have left this month?")
+        follow_ups.append("Show my updated category breakdown")
+    elif any(a["tool"] == "check_affordability" for a in tool_actions):
+        follow_ups.append("How can I adjust my budget for it?")
+        follow_ups.append("How much can I safely spend per day?")
+    elif snapshot.get("recurring_transactions"):
+        follow_ups.append("Audit my recurring subscriptions")
+        follow_ups.append("Where am I spending the most?")
+    if snapshot.get("savings_goals"):
+        follow_ups.append("How are my savings goals progressing?")
+    if len(follow_ups) < 3:
+        follow_ups.append("Give me 3 ways to cut spending")
+    follow_ups = follow_ups[:3]
+
     return {
         "reply": reply_text,
         "mood": mood,
         "tool_actions": tool_actions,
         "did_mutate_finance": did_mutate_finance,
+        "follow_ups": follow_ups,
     }

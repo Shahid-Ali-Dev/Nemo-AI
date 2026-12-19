@@ -1,133 +1,583 @@
 // mobile/src/components/NemoMascot.tsx
-import React, { useEffect } from 'react';
-import { StyleSheet, View, Text } from 'react-native';
+import React, { useCallback, useEffect } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
+import * as Haptics from 'expo-haptics';
+import Svg, { Path } from 'react-native-svg';
 import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-  withSequence,
   Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { Colors } from '../theme/tokens';
 
 export type NemoMood = 'idle' | 'listening' | 'thinking' | 'happy' | 'concerned';
 
-// Set to true once you place idle.webp, listening.webp, thinking.webp, happy.webp, concerned.webp in assets/nemo/
-const USE_WEBP_ASSETS = false;
+export const NEMO_ASSETS: Record<NemoMood, any> = {
+  idle: require('../../assets/nemo/idle.png'),
+  listening: require('../../assets/nemo/listening.png'),
+  thinking: require('../../assets/nemo/thinking.png'),
+  happy: require('../../assets/nemo/happy.png'),
+  concerned: require('../../assets/nemo/concerned.png'),
+};
 
-const MOOD_COLORS: Record<NemoMood, string> = {
+const MOOD_GLOW: Record<NemoMood, string> = {
   idle: Colors.primary,
   listening: Colors.accent,
-  thinking: '#6366F1',
-  happy: Colors.success,
+  thinking: '#818CF8',
+  happy: '#10B981',
   concerned: Colors.warning,
 };
+
+function SparkleStar({ size = 14, color = '#5EEAD4' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M12 1L14.8 9.2L23 12L14.8 14.8L12 23L9.2 14.8L1 12L9.2 9.2L12 1Z"
+        fill={color}
+      />
+    </Svg>
+  );
+}
 
 interface Props {
   mood?: NemoMood;
   size?: number;
   showPulse?: boolean;
+  showShadow?: boolean;
+  showEffects?: boolean;
+  darkSurface?: boolean;
+  interactive?: boolean;
+  onPress?: () => void;
 }
 
-export function NemoMascot({ mood = 'idle', size = 120, showPulse = false }: Props) {
-  const floatY = useSharedValue(0);
-  const pulseScale = useSharedValue(1);
-  const pulseOpacity = useSharedValue(0.35);
+export function NemoMascot({
+  mood = 'idle',
+  size = 120,
+  showPulse = false,
+  showShadow = true,
+  showEffects = false,
+  darkSurface = false,
+  interactive = false,
+  onPress,
+}: Props) {
+  const scaleX = useSharedValue(1);
+  const scaleY = useSharedValue(1);
+  const rotate = useSharedValue(0);
+  const translateX = useSharedValue(0);
+  const translateY = useSharedValue(0);
+
+  const pulseScale = useSharedValue(0.92);
+  const pulseOpacity = useSharedValue(0);
+  const pulse2Scale = useSharedValue(0.92);
+  const pulse2Opacity = useSharedValue(0);
+  const auraScale = useSharedValue(1);
+  const tapBurstScale = useSharedValue(0.6);
+  const tapBurstOpacity = useSharedValue(0);
+
+  // Floating accent sparkles/dots
+  const fx1Y = useSharedValue(0);
+  const fx1Op = useSharedValue(0.75);
+  const fx2Y = useSharedValue(0);
+  const fx2Op = useSharedValue(0.65);
+  const fx3Y = useSharedValue(0);
+  const fx3Op = useSharedValue(0.5);
+
+  const playMoodAnimation = useCallback(() => {
+    cancelAnimation(scaleX);
+    cancelAnimation(scaleY);
+    cancelAnimation(rotate);
+    cancelAnimation(translateX);
+    cancelAnimation(translateY);
+
+    translateX.value = withTiming(0, { duration: 140 });
+    rotate.value = withTiming(0, { duration: 140 });
+
+    if (mood === 'idle') {
+      // Cozy alive breathing + gentle bob
+      scaleY.value = withRepeat(
+        withSequence(
+          withTiming(1.045, { duration: 1650, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0.985, { duration: 1650, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      scaleX.value = withRepeat(
+        withSequence(
+          withTiming(0.985, { duration: 1650, easing: Easing.inOut(Easing.ease) }),
+          withTiming(1.02, { duration: 1650, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      translateY.value = withRepeat(
+        withSequence(
+          withTiming(-size * 0.035, { duration: 1650, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0, { duration: 1650, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      rotate.value = withRepeat(
+        withSequence(
+          withTiming(-2.2, { duration: 2400, easing: Easing.inOut(Easing.ease) }),
+          withTiming(2.2, { duration: 2400, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+    } else if (mood === 'happy') {
+      // Joyful looping hop with realistic squash-and-stretch!
+      const hopHeight = -size * 0.085;
+      translateY.value = withRepeat(
+        withSequence(
+          withTiming(0, { duration: 130 }),
+          withTiming(hopHeight, { duration: 290, easing: Easing.out(Easing.cubic) }),
+          withTiming(0, { duration: 270, easing: Easing.in(Easing.cubic) }),
+          withTiming(hopHeight * 0.45, { duration: 180, easing: Easing.out(Easing.cubic) }),
+          withTiming(0, { duration: 180, easing: Easing.in(Easing.cubic) }),
+          withDelay(1100, withTiming(0, { duration: 100 }))
+        ),
+        -1,
+        false
+      );
+      scaleY.value = withRepeat(
+        withSequence(
+          withTiming(0.92, { duration: 120 }),
+          withTiming(1.08, { duration: 260 }),
+          withTiming(0.9, { duration: 160 }),
+          withTiming(1.05, { duration: 200 }),
+          withTiming(0.96, { duration: 140 }),
+          withTiming(1.0, { duration: 220 }),
+          withDelay(1050, withTiming(1.0, { duration: 100 }))
+        ),
+        -1,
+        false
+      );
+      scaleX.value = withRepeat(
+        withSequence(
+          withTiming(1.07, { duration: 120 }),
+          withTiming(0.94, { duration: 260 }),
+          withTiming(1.09, { duration: 160 }),
+          withTiming(0.96, { duration: 200 }),
+          withTiming(1.04, { duration: 140 }),
+          withTiming(1.0, { duration: 220 }),
+          withDelay(1050, withTiming(1.0, { duration: 100 }))
+        ),
+        -1,
+        false
+      );
+      rotate.value = withRepeat(
+        withSequence(
+          withTiming(-5.5, { duration: 220 }),
+          withTiming(5.5, { duration: 260 }),
+          withTiming(-3, { duration: 180 }),
+          withTiming(0, { duration: 200 }),
+          withDelay(1290, withTiming(0, { duration: 100 }))
+        ),
+        -1,
+        false
+      );
+    } else if (mood === 'listening') {
+      // Attentive lean + alert rhythmic bob
+      scaleX.value = withSpring(1.05, { damping: 12 });
+      scaleY.value = withSpring(1.05, { damping: 12 });
+      translateY.value = withRepeat(
+        withSequence(
+          withTiming(-size * 0.04, { duration: 550, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0, { duration: 550, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      rotate.value = withRepeat(
+        withSequence(
+          withTiming(-4.5, { duration: 680, easing: Easing.inOut(Easing.ease) }),
+          withTiming(4.5, { duration: 680, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+    } else if (mood === 'thinking') {
+      // Curious ponder hover + head tilt
+      scaleX.value = withSpring(1.01);
+      scaleY.value = withSpring(1.03);
+      translateY.value = withRepeat(
+        withSequence(
+          withTiming(-size * 0.055, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+          withTiming(-size * 0.015, { duration: 1100, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      rotate.value = withRepeat(
+        withSequence(
+          withTiming(7.5, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
+          withTiming(1.5, { duration: 1050, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+    } else if (mood === 'concerned') {
+      // Gentle empathetic droop + small shake
+      scaleX.value = withSpring(1.02);
+      scaleY.value = withSpring(0.96);
+      translateY.value = withTiming(size * 0.02, { duration: 300 });
+      translateX.value = withSequence(
+        withTiming(-5, { duration: 90 }),
+        withTiming(5, { duration: 90 }),
+        withTiming(-3, { duration: 90 }),
+        withTiming(0, { duration: 90 })
+      );
+    }
+  }, [mood, size, scaleX, scaleY, rotate, translateX, translateY]);
 
   useEffect(() => {
-    floatY.value = withRepeat(
+    playMoodAnimation();
+  }, [playMoodAnimation]);
+
+  useEffect(() => {
+    auraScale.value = withRepeat(
       withSequence(
-        withTiming(-6, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
-        withTiming(0, { duration: 1500, easing: Easing.inOut(Easing.ease) })
+        withTiming(1.09, { duration: 1900, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.96, { duration: 1900, easing: Easing.inOut(Easing.ease) })
       ),
       -1,
       true
     );
-  }, [floatY]);
+
+    if (showEffects) {
+      fx1Y.value = withRepeat(
+        withSequence(
+          withTiming(-10, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+          withTiming(4, { duration: 1500, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+      fx1Op.value = withRepeat(
+        withSequence(
+          withTiming(1, { duration: 1200 }),
+          withTiming(0.35, { duration: 1200 })
+        ),
+        -1,
+        true
+      );
+      fx2Y.value = withDelay(
+        400,
+        withRepeat(
+          withSequence(
+            withTiming(-12, { duration: 1700, easing: Easing.inOut(Easing.ease) }),
+            withTiming(2, { duration: 1700, easing: Easing.inOut(Easing.ease) })
+          ),
+          -1,
+          true
+        )
+      );
+      fx2Op.value = withDelay(
+        350,
+        withRepeat(
+          withSequence(
+            withTiming(0.95, { duration: 1400 }),
+            withTiming(0.25, { duration: 1400 })
+          ),
+          -1,
+          true
+        )
+      );
+      fx3Y.value = withDelay(
+        700,
+        withRepeat(
+          withSequence(
+            withTiming(-8, { duration: 1350, easing: Easing.inOut(Easing.ease) }),
+            withTiming(5, { duration: 1350, easing: Easing.inOut(Easing.ease) })
+          ),
+          -1,
+          true
+        )
+      );
+      fx3Op.value = withDelay(
+        600,
+        withRepeat(
+          withSequence(
+            withTiming(0.9, { duration: 1100 }),
+            withTiming(0.2, { duration: 1100 })
+          ),
+          -1,
+          true
+        )
+      );
+    }
+  }, [auraScale, showEffects, fx1Y, fx1Op, fx2Y, fx2Op, fx3Y, fx3Op]);
 
   useEffect(() => {
-    if (showPulse || mood === 'listening' || mood === 'thinking') {
+    const activePulse = showPulse || mood === 'listening' || mood === 'thinking';
+    if (activePulse) {
+      pulseScale.value = 0.88;
+      pulseOpacity.value = darkSurface ? 0.58 : 0.45;
       pulseScale.value = withRepeat(
-        withTiming(1.32, { duration: 1100, easing: Easing.out(Easing.ease) }),
+        withTiming(1.36, { duration: 1450, easing: Easing.out(Easing.ease) }),
         -1,
         false
       );
       pulseOpacity.value = withRepeat(
-        withTiming(0, { duration: 1100, easing: Easing.out(Easing.ease) }),
+        withTiming(0, { duration: 1450, easing: Easing.out(Easing.ease) }),
         -1,
         false
       );
-    } else {
-      pulseScale.value = withTiming(1);
-      pulseOpacity.value = withTiming(0);
-    }
-  }, [mood, showPulse, pulseScale, pulseOpacity]);
 
-  const floatStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: floatY.value }],
+      pulse2Scale.value = 0.88;
+      pulse2Opacity.value = 0;
+      pulse2Scale.value = withDelay(
+        680,
+        withRepeat(
+          withTiming(1.42, { duration: 1450, easing: Easing.out(Easing.ease) }),
+          -1,
+          false
+        )
+      );
+      pulse2Opacity.value = withDelay(
+        680,
+        withRepeat(
+          withSequence(
+            withTiming(darkSurface ? 0.42 : 0.32, { duration: 120 }),
+            withTiming(0, { duration: 1330, easing: Easing.out(Easing.ease) })
+          ),
+          -1,
+          false
+        )
+      );
+    } else {
+      cancelAnimation(pulseScale);
+      cancelAnimation(pulseOpacity);
+      cancelAnimation(pulse2Scale);
+      cancelAnimation(pulse2Opacity);
+      pulseScale.value = withTiming(1, { duration: 200 });
+      pulseOpacity.value = withTiming(0, { duration: 200 });
+      pulse2Opacity.value = withTiming(0, { duration: 200 });
+    }
+  }, [mood, showPulse, darkSurface, pulseScale, pulseOpacity, pulse2Scale, pulse2Opacity]);
+
+  const handlePress = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    // Joyful squish-boop + burst ring
+    scaleX.value = withSequence(
+      withTiming(1.16, { duration: 90 }),
+      withSpring(0.92, { damping: 7, stiffness: 260 }),
+      withSpring(1.0, { damping: 10, stiffness: 180 })
+    );
+    scaleY.value = withSequence(
+      withTiming(0.84, { duration: 90 }),
+      withSpring(1.12, { damping: 7, stiffness: 260 }),
+      withSpring(1.0, { damping: 10, stiffness: 180 })
+    );
+    rotate.value = withSequence(
+      withTiming(-9, { duration: 80 }),
+      withTiming(9, { duration: 100 }),
+      withSpring(0, { damping: 9 })
+    );
+    tapBurstScale.value = 0.72;
+    tapBurstOpacity.value = 0.75;
+    tapBurstScale.value = withTiming(1.48, { duration: 480, easing: Easing.out(Easing.cubic) });
+    tapBurstOpacity.value = withTiming(0, { duration: 480, easing: Easing.out(Easing.ease) });
+
+    onPress?.();
+    setTimeout(() => {
+      playMoodAnimation();
+    }, 450);
+  };
+
+  const characterStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: translateX.value },
+      { translateY: translateY.value },
+      { scaleX: scaleX.value },
+      { scaleY: scaleY.value },
+      { rotate: `${rotate.value}deg` },
+    ],
   }));
 
-  const ringStyle = useAnimatedStyle(() => ({
+  const shadowStyle = useAnimatedStyle(() => {
+    // As translateY goes negative (jumping up), shadow shrinks & fades slightly
+    const lift = Math.max(0, -translateY.value / (size * 0.12 || 1));
+    return {
+      transform: [{ scaleX: 1 - lift * 0.25 }, { scaleY: 1 - lift * 0.15 }],
+      opacity: (darkSurface ? 0.45 : 0.18) * (1 - lift * 0.42),
+    };
+  });
+
+  const auraStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: auraScale.value }],
+  }));
+
+  const ring1Style = useAnimatedStyle(() => ({
     transform: [{ scale: pulseScale.value }],
     opacity: pulseOpacity.value,
   }));
 
-  const getAsset = () => {
-    // Uncomment once the 5 WebP files exist in assets/nemo/
-    // switch (mood) {
-    //   case 'listening': return require('../../assets/nemo/listening.webp');
-    //   case 'thinking': return require('../../assets/nemo/thinking.webp');
-    //   case 'happy': return require('../../assets/nemo/happy.webp');
-    //   case 'concerned': return require('../../assets/nemo/concerned.webp');
-    //   default: return require('../../assets/nemo/idle.webp');
-    // }
-    return null;
-  };
+  const ring2Style = useAnimatedStyle(() => ({
+    transform: [{ scale: pulse2Scale.value }],
+    opacity: pulse2Opacity.value,
+  }));
 
-  const accent = MOOD_COLORS[mood];
+  const tapBurstStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: tapBurstScale.value }],
+    opacity: tapBurstOpacity.value,
+  }));
 
-  return (
+  const fx1Style = useAnimatedStyle(() => ({
+    transform: [{ translateY: fx1Y.value }, { scale: 0.9 + fx1Op.value * 0.2 }],
+    opacity: fx1Op.value,
+  }));
+
+  const fx2Style = useAnimatedStyle(() => ({
+    transform: [{ translateY: fx2Y.value }, { scale: 0.85 + fx2Op.value * 0.25 }],
+    opacity: fx2Op.value,
+  }));
+
+  const fx3Style = useAnimatedStyle(() => ({
+    transform: [{ translateY: fx3Y.value }],
+    opacity: fx3Op.value,
+  }));
+
+  const glow = MOOD_GLOW[mood];
+  const sparkleColor = darkSurface ? '#7EF9E8' : glow;
+  const accentColor = mood === 'listening' ? '#FF9A80' : mood === 'thinking' ? '#A5B4FC' : '#FCD34D';
+
+  const content = (
     <View style={[styles.container, { width: size, height: size }]}>
+      {/* Soft breathing outer aura */}
+      <Animated.View
+        style={[
+          styles.ambientGlow,
+          auraStyle,
+          {
+            width: size * 0.96,
+            height: size * 0.96,
+            borderRadius: size,
+            backgroundColor: darkSurface ? `${glow}30` : `${glow}16`,
+          },
+        ]}
+      />
+
+      {/* Inner core glow on dark hero surfaces */}
+      {darkSurface ? (
+        <View
+          style={[
+            styles.ambientGlow,
+            {
+              width: size * 0.68,
+              height: size * 0.68,
+              borderRadius: size,
+              backgroundColor: `${glow}38`,
+            },
+          ]}
+        />
+      ) : null}
+
+      {/* Dual expanding pulse rings */}
       <Animated.View
         style={[
           styles.pulseRing,
-          ringStyle,
-          { width: size, height: size, borderRadius: size / 2, borderColor: accent },
+          ring1Style,
+          { width: size * 0.95, height: size * 0.95, borderRadius: size, borderColor: glow },
         ]}
       />
-      <Animated.View style={[floatStyle, { width: size, height: size, alignItems: 'center', justifyContent: 'center' }]}>
-        {USE_WEBP_ASSETS && getAsset() ? (
-          <Image
-            source={getAsset()}
-            style={{ width: size, height: size }}
-            contentFit="contain"
-            autoplay
-          />
-        ) : (
-          <View
-            style={[
-              styles.fallbackOrb,
-              { width: size * 0.86, height: size * 0.86, borderRadius: size / 2, backgroundColor: accent },
-            ]}
-          >
-            <Text style={[styles.fallbackLabel, { fontSize: size * 0.22 }]}>Nemo</Text>
-          </View>
-        )}
+      <Animated.View
+        style={[
+          styles.pulseRing,
+          ring2Style,
+          { width: size * 0.95, height: size * 0.95, borderRadius: size, borderColor: glow },
+        ]}
+      />
+
+      {/* Tap boop burst ring */}
+      <Animated.View
+        style={[
+          styles.pulseRing,
+          tapBurstStyle,
+          {
+            width: size * 0.92,
+            height: size * 0.92,
+            borderRadius: size,
+            borderColor: sparkleColor,
+            borderWidth: 3,
+          },
+        ]}
+      />
+
+      {/* Floating ambient mood sparkles */}
+      {showEffects ? (
+        <>
+          <Animated.View style={[styles.fx, { top: size * 0.04, right: size * 0.02 }, fx1Style]}>
+            <SparkleStar size={Math.max(12, size * 0.1)} color={sparkleColor} />
+          </Animated.View>
+          <Animated.View style={[styles.fx, { top: size * 0.18, left: -size * 0.03 }, fx2Style]}>
+            <SparkleStar size={Math.max(9, size * 0.075)} color={accentColor} />
+          </Animated.View>
+          <Animated.View style={[styles.fx, { bottom: size * 0.24, right: -size * 0.02 }, fx3Style]}>
+            <View
+              style={{
+                width: Math.max(6, size * 0.048),
+                height: Math.max(6, size * 0.048),
+                borderRadius: 99,
+                backgroundColor: darkSurface ? '#7EF9E8' : glow,
+              }}
+            />
+          </Animated.View>
+        </>
+      ) : null}
+
+      {/* Grounded dynamic contact shadow under Nemo's feet */}
+      {showShadow && size >= 64 ? (
+        <Animated.View
+          style={[
+            styles.groundShadow,
+            shadowStyle,
+            {
+              width: size * 0.48,
+              height: Math.max(6, size * 0.075),
+              bottom: size * 0.08,
+              backgroundColor: darkSurface ? '#020617' : '#0F172A',
+            },
+          ]}
+        />
+      ) : null}
+
+      {/* Glossy animated Nemo mascot */}
+      <Animated.View style={[characterStyle, { width: size, height: size }]}>
+        <Image
+          source={NEMO_ASSETS[mood]}
+          style={{ width: size, height: size }}
+          contentFit="contain"
+          transition={180}
+        />
       </Animated.View>
     </View>
   );
+
+  if (interactive || onPress) {
+    return (
+      <Pressable onPress={handlePress} hitSlop={10}>
+        {content}
+      </Pressable>
+    );
+  }
+
+  return content;
 }
 
 const styles = StyleSheet.create({
   container: { alignItems: 'center', justifyContent: 'center' },
-  pulseRing: { position: 'absolute', borderWidth: 3 },
-  fallbackOrb: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 4,
-    borderColor: 'rgba(255,255,255,0.65)',
-  },
-  fallbackLabel: { color: '#FFFFFF', fontWeight: '800', letterSpacing: 0.5 },
+  ambientGlow: { position: 'absolute' },
+  pulseRing: { position: 'absolute', borderWidth: 2 },
+  groundShadow: { position: 'absolute', borderRadius: 999 },
+  fx: { position: 'absolute', zIndex: 10 },
 });

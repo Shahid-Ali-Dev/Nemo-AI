@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
 from app.services.agent_service import run_nemo_agent
-from app.services.voice_service import synthesize_speech_base64, transcribe_audio
+from app.services.voice_service import DEFAULT_VOICE, synthesize_speech_base64, transcribe_audio
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -123,7 +123,13 @@ async def clear_all_sessions(user_id: str = Depends(get_current_user_id)):
     return {"cleared": True}
 
 
-async def _process_turn(user_id: str, session_id: str | None, text: str, speak: bool) -> dict:
+async def _process_turn(
+    user_id: str,
+    session_id: str | None,
+    text: str,
+    speak: bool,
+    voice: str | None = None,
+) -> dict:
     pool = get_pool()
     async with pool.acquire() as conn:
         active_session = await _ensure_session(conn, user_id, session_id, text)
@@ -163,7 +169,8 @@ async def _process_turn(user_id: str, session_id: str | None, text: str, speak: 
             "UPDATE chat_sessions SET updated_at = NOW() WHERE id = $1", active_session
         )
 
-    audio_b64 = await synthesize_speech_base64(agent_out["reply"]) if speak else None
+    selected_voice = voice if voice in {"en-US-AvaNeural", "en-IN-NeerjaExpressiveNeural"} else DEFAULT_VOICE
+    audio_b64 = await synthesize_speech_base64(agent_out["reply"], voice=selected_voice) if speak else None
 
     return {
         "session_id": active_session,
@@ -174,6 +181,7 @@ async def _process_turn(user_id: str, session_id: str | None, text: str, speak: 
             "content": agent_out["reply"],
             "mood": agent_out["mood"],
             "tool_actions": agent_out["tool_actions"],
+            "follow_ups": agent_out.get("follow_ups", []),
             "created_at": saved_msg["created_at"].isoformat(),
         },
         "did_mutate_finance": agent_out["did_mutate_finance"],
@@ -193,6 +201,7 @@ async def send_chat_message(
 async def send_voice_message(
     session_id: str | None = Form(None),
     speak: bool = Form(True),
+    voice: str | None = Form(None),
     audio: UploadFile = File(...),
     user_id: str = Depends(get_current_user_id),
 ):
@@ -200,4 +209,4 @@ async def send_voice_message(
     transcript = await transcribe_audio(audio_bytes, audio.filename or "chat.m4a")
     if not transcript:
         raise HTTPException(status_code=400, detail="Couldn't hear that clearly. Tap the mic and try again.")
-    return await _process_turn(user_id, session_id or None, transcript, speak)
+    return await _process_turn(user_id, session_id or None, transcript, speak, voice=voice)

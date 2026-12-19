@@ -1,0 +1,406 @@
+// mobile/src/components/MarkdownMessage.tsx
+import React from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AlertTriangle, Lightbulb } from 'lucide-react-native';
+import { useTheme } from '../theme/useTheme';
+import { Radius, ThemeColors } from '../theme/tokens';
+
+type Block =
+  | { type: 'heading'; level: number; text: string }
+  | { type: 'paragraph'; text: string }
+  | { type: 'bullet'; text: string }
+  | { type: 'numbered'; index: string; text: string }
+  | { type: 'quote'; text: string }
+  | { type: 'hr' }
+  | { type: 'table'; headers: string[]; rows: string[][] };
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('-')) return false;
+  return /^\|?[\s:\-|]+\|?$/.test(trimmed);
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function parseMarkdownBlocks(raw: string): Block[] {
+  const lines = (raw || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: Block[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      blocks.push({ type: 'hr' });
+      i++;
+      continue;
+    }
+
+    // Markdown table
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim().length > 0) {
+        if (!isTableSeparator(lines[i])) {
+          rows.push(splitTableRow(lines[i]));
+        }
+        i++;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    // Headings
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push({
+        type: 'heading',
+        level: headingMatch[1].length,
+        text: headingMatch[2].trim(),
+      });
+      i++;
+      continue;
+    }
+
+    // Blockquote / callout
+    if (trimmed.startsWith('>')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      blocks.push({ type: 'quote', text: quoteLines.join(' ').trim() });
+      continue;
+    }
+
+    // Bullet item
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (bulletMatch) {
+      blocks.push({ type: 'bullet', text: bulletMatch[1] });
+      i++;
+      continue;
+    }
+
+    // Numbered list item
+    const numMatch = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+    if (numMatch) {
+      blocks.push({ type: 'numbered', index: numMatch[1], text: numMatch[2] });
+      i++;
+      continue;
+    }
+
+    // Regular paragraph (group consecutive plain lines)
+    const paraLines: string[] = [trimmed];
+    i++;
+    while (i < lines.length) {
+      const next = lines[i].trim();
+      if (
+        !next ||
+        next.startsWith('#') ||
+        next.startsWith('>') ||
+        /^[-*•]\s+/.test(next) ||
+        /^\d+[.)]\s+/.test(next) ||
+        /^[-*_]{3,}$/.test(next) ||
+        (next.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(next);
+      i++;
+    }
+    blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+  }
+
+  return blocks;
+}
+
+const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\((?:actual|estimated|calculated)\))/gi;
+
+function renderInline(text: string, baseStyle: any, keyPrefix: string, colors: ThemeColors) {
+  const parts = text.split(INLINE_TOKEN_RE).filter(Boolean);
+  return parts.map((part, idx) => {
+    const key = `${keyPrefix}_${idx}`;
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <Text key={key} style={[baseStyle, styles.bold, { color: colors.heroDark }]}>
+          {part.slice(2, -2)}
+        </Text>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <Text key={key} style={[baseStyle, styles.italic, { color: colors.textSecondary }]}>
+          {part.slice(1, -1)}
+        </Text>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <Text key={key} style={[styles.inlineCode, { color: colors.primaryDark, backgroundColor: colors.primarySoft }]}>
+          {part.slice(1, -1)}
+        </Text>
+      );
+    }
+    if (/^\((actual|estimated|calculated)\)$/i.test(part)) {
+      const tag = part.slice(1, -1).toLowerCase();
+      const color =
+        tag === 'actual'
+          ? colors.success
+          : tag === 'calculated'
+          ? colors.primary
+          : colors.warning;
+      return (
+        <Text key={key} style={[styles.tagInline, { color }]}>
+          {part}
+        </Text>
+      );
+    }
+    return (
+      <Text key={key} style={baseStyle}>
+        {part}
+      </Text>
+    );
+  });
+}
+
+function isNumericCell(val: string): boolean {
+  const cleaned = val.replace(/[*`₹$€£,%\s+\-]/g, '');
+  return cleaned.length > 0 && /^\d+(\.\d+)?$/.test(cleaned);
+}
+
+interface Props {
+  content: string;
+}
+
+export function MarkdownMessage({ content }: Props) {
+  const { colors, isDark } = useTheme();
+  const blocks = parseMarkdownBlocks(content);
+  const bodyStyle = [styles.bodyText, { color: colors.text }];
+
+  return (
+    <View style={styles.container}>
+      {blocks.map((block, idx) => {
+        const key = `b_${idx}`;
+
+        if (block.type === 'hr') {
+          return <View key={key} style={[styles.hr, { backgroundColor: colors.border }]} />;
+        }
+
+        if (block.type === 'heading') {
+          const style =
+            block.level <= 2
+              ? [styles.h2, { color: colors.heroDark }]
+              : [styles.h3, { color: colors.primaryDark }];
+          return (
+            <Text key={key} style={style}>
+              {renderInline(block.text, style, key, colors)}
+            </Text>
+          );
+        }
+
+        if (block.type === 'bullet') {
+          return (
+            <View key={key} style={styles.listRow}>
+              <View style={[styles.bulletDot, { backgroundColor: colors.primary }]} />
+              <Text style={[styles.listText, { color: colors.text }]}>
+                {renderInline(block.text, bodyStyle, key, colors)}
+              </Text>
+            </View>
+          );
+        }
+
+        if (block.type === 'numbered') {
+          return (
+            <View key={key} style={styles.listRow}>
+              <View style={[styles.numBadge, { backgroundColor: colors.primarySoft }]}>
+                <Text style={[styles.numText, { color: colors.primaryDark }]}>{block.index}</Text>
+              </View>
+              <Text style={[styles.listText, { color: colors.text }]}>
+                {renderInline(block.text, bodyStyle, key, colors)}
+              </Text>
+            </View>
+          );
+        }
+
+        if (block.type === 'quote') {
+          const isWarn = /heads up|warning|alert|over budget|overspend|caution/i.test(block.text);
+          const accent = isWarn ? colors.warning : colors.primary;
+          const bg = isWarn ? colors.warningSoft : colors.primarySoft;
+          return (
+            <View key={key} style={[styles.quoteBox, { backgroundColor: bg, borderLeftColor: accent }]}>
+              {isWarn ? (
+                <AlertTriangle size={14} color={accent} style={{ marginTop: 2 }} />
+              ) : (
+                <Lightbulb size={14} color={accent} style={{ marginTop: 2 }} />
+              )}
+              <Text style={[styles.quoteText, { color: colors.heroDark }]}>
+                {renderInline(block.text, [styles.quoteText, { color: colors.heroDark }], key, colors)}
+              </Text>
+            </View>
+          );
+        }
+
+        if (block.type === 'table') {
+          return (
+            <ScrollView
+              key={key}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.tableScroll}
+            >
+              <View style={[styles.table, { borderColor: colors.border }]}>
+                <View style={[styles.tableHeaderRow, { backgroundColor: isDark ? '#1A2B48' : '#0B162C' }]}>
+                  {block.headers.map((h, ci) => (
+                    <Text
+                      key={`${key}_h_${ci}`}
+                      style={[
+                        styles.tableHeaderCell,
+                        ci === 0 && styles.tableColFirst,
+                        ci > 0 && styles.tableColOther,
+                      ]}
+                    >
+                      {h.replace(/\*\*/g, '')}
+                    </Text>
+                  ))}
+                </View>
+                {block.rows.map((row, ri) => (
+                  <View
+                    key={`${key}_r_${ri}`}
+                    style={[
+                      styles.tableRow,
+                      {
+                        backgroundColor: ri % 2 === 1 ? colors.bg : colors.surface,
+                        borderTopColor: colors.surfaceMuted,
+                      },
+                    ]}
+                  >
+                    {block.headers.map((_, ci) => {
+                      const cellVal = row[ci] || '';
+                      const numeric = ci > 0 && isNumericCell(cellVal);
+                      return (
+                        <Text
+                          key={`${key}_c_${ri}_${ci}`}
+                          style={[
+                            styles.tableCell,
+                            { color: numeric ? colors.heroDark : colors.text },
+                            ci === 0 && styles.tableColFirst,
+                            ci > 0 && styles.tableColOther,
+                            numeric && styles.tableCellNumeric,
+                          ]}
+                        >
+                          {renderInline(cellVal, [styles.tableCell, { color: colors.text }], `${key}_${ri}_${ci}`, colors)}
+                        </Text>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          );
+        }
+
+        return (
+          <Text key={key} style={bodyStyle}>
+            {renderInline(block.text, bodyStyle, key, colors)}
+          </Text>
+        );
+      })}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { gap: 7 },
+  bodyText: { fontSize: 14, lineHeight: 20.5 },
+  bold: { fontWeight: '800' },
+  italic: { fontStyle: 'italic' },
+  inlineCode: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    paddingHorizontal: 5,
+    borderRadius: 5,
+    fontVariant: ['tabular-nums'],
+  },
+  tagInline: { fontSize: 11.5, fontWeight: '800' },
+  h2: { fontSize: 15.5, fontWeight: '800', marginTop: 4 },
+  h3: { fontSize: 13.5, fontWeight: '800', marginTop: 3, letterSpacing: 0.2 },
+  hr: { height: 1, marginVertical: 4 },
+  listRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingLeft: 2 },
+  bulletDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    marginTop: 7.5,
+  },
+  numBadge: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1.5,
+  },
+  numText: { fontSize: 10.5, fontWeight: '800' },
+  listText: { flex: 1, fontSize: 14, lineHeight: 20 },
+  quoteBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: Radius.sm,
+    borderLeftWidth: 3,
+    marginTop: 2,
+  },
+  quoteText: { flex: 1, fontSize: 12.5, lineHeight: 18.5, fontWeight: '600' },
+  tableScroll: { marginVertical: 2 },
+  table: {
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: 'hidden',
+    minWidth: '100%',
+  },
+  tableHeaderRow: {
+    flexDirection: 'row',
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    gap: 10,
+  },
+  tableHeaderCell: {
+    color: '#E2E8F0',
+    fontSize: 10.5,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderTopWidth: 1,
+    gap: 10,
+  },
+  tableCell: { fontSize: 12.5, lineHeight: 17 },
+  tableCellNumeric: { fontWeight: '700', fontVariant: ['tabular-nums'] },
+  tableColFirst: { minWidth: 104, maxWidth: 140, flexShrink: 0 },
+  tableColOther: { minWidth: 68, textAlign: 'right' },
+});

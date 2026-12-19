@@ -1,4 +1,5 @@
 # backend/app/core/security.py
+import logging
 from datetime import datetime, timedelta, timezone
 import bcrypt
 import jwt
@@ -6,7 +7,8 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.core.config import settings
 
-bearer_scheme = HTTPBearer()
+logger = logging.getLogger("nemo.auth")
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def hash_password(password: str) -> str:
@@ -24,15 +26,32 @@ def create_access_token(user_id: str) -> str:
 
 
 async def get_current_user_id(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> str:
+    if credentials is None or not credentials.credentials:
+        logger.warning("Auth rejected: missing Bearer token")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing authorization token.",
+        )
     try:
         payload = jwt.decode(
             credentials.credentials, settings.JWT_SECRET, algorithms=["HS256"]
         )
         user_id: str | None = payload.get("sub")
         if not user_id:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+            logger.warning("Auth rejected: token missing sub claim")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+            )
         return user_id
-    except jwt.PyJWTError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
+    except jwt.ExpiredSignatureError:
+        logger.warning("Auth rejected: token expired")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired"
+        )
+    except jwt.PyJWTError as exc:
+        logger.warning("Auth rejected: invalid JWT (%s)", exc)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+        )

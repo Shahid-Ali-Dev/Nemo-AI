@@ -35,11 +35,18 @@ export const useAuthStore = create<AuthState>((set) => ({
         set({ user: null, hydrated: true });
         return;
       }
-      const res = await apiRequest<{ user: User }>('/api/auth/me');
+      const res = await apiRequest<{ user: User }>('/api/auth/me', {
+        skipAuthRedirect: true,
+      });
       set({ user: res.user, hydrated: true });
-    } catch {
-      await setStoredToken(null);
-      set({ user: null, hydrated: true });
+    } catch (err: any) {
+      // Only wipe the stored token on an actual 401 auth rejection, NOT on transient network/reload blips
+      if (err?.status === 401) {
+        await setStoredToken(null);
+        set({ user: null, hydrated: true });
+      } else {
+        set({ hydrated: true });
+      }
     }
   },
 
