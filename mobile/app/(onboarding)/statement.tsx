@@ -34,6 +34,7 @@ import {
 import { NemoMascot } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { DocumentScanPreview } from '../../src/components/DocumentScanPreview';
+import { suppressNextAppLock } from '../../src/components/AppLockGate';
 import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
@@ -286,6 +287,7 @@ export default function BankStatementScreen() {
 
   const pickPdf = async () => {
     setError('');
+    suppressNextAppLock(90_000);
     const picked = await DocumentPicker.getDocumentAsync({
       type: 'application/pdf',
       copyToCacheDirectory: true,

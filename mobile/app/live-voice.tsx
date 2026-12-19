@@ -29,6 +29,7 @@ import {
 } from 'lucide-react-native';
 import { NemoMascot, NemoMood } from '../src/components/NemoMascot';
 import { VoiceWaveform } from '../src/components/VoiceWaveform';
+import { suppressNextAppLock } from '../src/components/AppLockGate';
 import { API_BASE_URL, appendFileToFormData, getStoredToken } from '../src/services/api';
 import {
   playNemoAudio,
@@ -453,6 +454,7 @@ export default function LiveVoiceScreen() {
 
     // Standard High-Compatibility Path: Android/iOS (and browsers without Web Speech API)
     try {
+      suppressNextAppLock(60_000);
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Microphone permission required for Live Voice.');

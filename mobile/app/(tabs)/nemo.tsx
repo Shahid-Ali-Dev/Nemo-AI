@@ -52,6 +52,7 @@ import { NemoMascot, NemoMood } from '../../src/components/NemoMascot';
 import { MarkdownMessage } from '../../src/components/MarkdownMessage';
 import { DocumentScanPreview } from '../../src/components/DocumentScanPreview';
 import { VoiceWaveform } from '../../src/components/VoiceWaveform';
+import { suppressNextAppLock } from '../../src/components/AppLockGate';
 import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { playFeedback } from '../../src/services/feedback';
@@ -182,6 +183,7 @@ export default function NemoChatScreen() {
 
   // Attachment picker & preview state
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [inputHeight, setInputHeight] = useState(38);
   const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
   const [scanningAttachment, setScanningAttachment] = useState<PendingAttachment | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
@@ -329,6 +331,7 @@ export default function NemoChatScreen() {
       await stopAnySpeech();
       setErrorMsg('');
       setInput('');
+      setInputHeight(38);
       const tempUserId = `u_${Date.now()}`;
       setMessages((prev) => [...prev, { id: tempUserId, role: 'user', content: text }]);
       setSending(true);
@@ -454,6 +457,7 @@ export default function NemoChatScreen() {
     try {
       setErrorMsg('');
       await stopAnySpeech();
+      suppressNextAppLock(60_000);
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Allow microphone permission to talk to Nemo.');
@@ -503,6 +507,7 @@ export default function NemoChatScreen() {
         data.message,
       ]);
       setMood(data.message.mood || 'happy');
+      playFeedback('success');
       scrollToEnd();
 
       if (data.did_mutate_finance) {
@@ -522,6 +527,7 @@ export default function NemoChatScreen() {
     setAttachSheetOpen(false);
     setErrorMsg('');
     try {
+      suppressNextAppLock(90_000);
       const picked = await DocumentPicker.getDocumentAsync({
         type: kind === 'image' ? ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/*'] : ['application/pdf'],
         copyToCacheDirectory: true,
@@ -641,6 +647,7 @@ export default function NemoChatScreen() {
 
   const pickEditAttachment = async (kind: 'image' | 'pdf') => {
     try {
+      suppressNextAppLock(90_000);
       const picked = await DocumentPicker.getDocumentAsync({
         type:
           kind === 'image'
@@ -1140,10 +1147,14 @@ export default function NemoChatScreen() {
         ) : (
           <FlatList
             ref={listRef}
+            style={{ flex: 1 }}
             data={messages}
+            extraData={sending}
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
             contentContainerStyle={styles.chatList}
+            keyboardShouldPersistTaps="handled"
+            removeClippedSubviews={false}
             showsVerticalScrollIndicator={false}
             ListFooterComponent={
               sending ? (
@@ -1172,7 +1183,9 @@ export default function NemoChatScreen() {
                     </View>
                   </View>
                 )
-              ) : undefined
+              ) : (
+                <View style={{ height: 12 }} />
+              )
             }
           />
         )}
@@ -1214,7 +1227,17 @@ export default function NemoChatScreen() {
             </View>
           ) : null}
 
-          <View style={[styles.composer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View
+            style={[
+              styles.composer,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderRadius: inputHeight > 46 ? 22 : Radius.full,
+                alignItems: inputHeight > 46 ? 'flex-end' : 'center',
+              },
+            ]}
+          >
             {recording ? (
               <View style={styles.recordingBar}>
                 <Pressable style={styles.cancelRecBtn} onPress={cancelVoiceRecording} hitSlop={8}>
@@ -1243,7 +1266,13 @@ export default function NemoChatScreen() {
                 </Pressable>
 
                 <TextInput
-                  style={[styles.textInput, { color: colors.text }]}
+                  style={[
+                    styles.textInput,
+                    {
+                      color: colors.text,
+                      height: input.length === 0 ? 38 : Math.min(Math.max(inputHeight, 38), 112),
+                    },
+                  ]}
                   placeholder={
                     pendingAttachment
                       ? 'Add a question (optional)...'
@@ -1253,6 +1282,14 @@ export default function NemoChatScreen() {
                   value={input}
                   onChangeText={setInput}
                   editable={!sending}
+                  multiline
+                  scrollEnabled={inputHeight > 112}
+                  textAlignVertical={inputHeight > 46 ? 'top' : 'center'}
+                  onContentSizeChange={(e) => {
+                    const h = Math.ceil(e.nativeEvent.contentSize.height || 38);
+                    setInputHeight(Math.min(Math.max(h, 38), 116));
+                  }}
+                  submitBehavior="submit"
                   onSubmitEditing={() => (pendingAttachment ? sendAttachment() : sendText())}
                   returnKeyType="send"
                 />
@@ -1718,11 +1755,11 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     ...Shadow.card,
   },
   starterText: { fontSize: 13, fontWeight: '700', color: Colors.heroDark, flex: 1 },
-  chatList: { padding: Spacing.md, gap: 14, paddingBottom: 18 },
-  msgWrap: { gap: 6 },
+  chatList: { padding: Spacing.md, gap: 14, paddingBottom: 20, flexGrow: 0 },
+  msgWrap: { gap: 6, flexGrow: 0, flexShrink: 1 },
   msgWrapUser: { alignSelf: 'flex-end', maxWidth: '82%' },
-  msgWrapBot: { alignSelf: 'flex-start', maxWidth: '94%' },
-  bubble: { paddingHorizontal: 15, paddingVertical: 12, borderRadius: 20 },
+  msgWrapBot: { alignSelf: 'flex-start', maxWidth: '94%', flexGrow: 0, flexShrink: 1 },
+  bubble: { paddingHorizontal: 15, paddingVertical: 12, borderRadius: 20, flexGrow: 0, flexShrink: 1 },
   bubbleUser: { backgroundColor: Colors.heroDark, borderBottomRightRadius: 5 },
   bubbleBot: {
     backgroundColor: Colors.surface,
@@ -1858,12 +1895,12 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   },
   composer: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     gap: 8,
     padding: 6,
     paddingLeft: 8,
     backgroundColor: Colors.surface,
-    borderRadius: Radius.full,
+    borderRadius: 24,
     borderWidth: 1,
     borderColor: Colors.border,
     ...Shadow.card,
@@ -1872,6 +1909,7 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    marginBottom: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2007,8 +2045,11 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   textInput: {
     flex: 1,
     minWidth: 0,
-    paddingVertical: 8,
+    paddingVertical: Platform.OS === 'android' ? 4 : 8,
+    paddingHorizontal: 2,
     fontSize: 14,
+    lineHeight: 20,
+    includeFontPadding: false,
     color: Colors.text,
   },
   sendBtn: {

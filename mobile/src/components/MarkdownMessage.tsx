@@ -305,8 +305,10 @@ export function MarkdownMessage({ content }: Props) {
             <ScrollView
               key={key}
               horizontal
+              nestedScrollEnabled
               showsHorizontalScrollIndicator={false}
               style={styles.tableScroll}
+              contentContainerStyle={styles.tableScrollContent}
             >
               <View style={[styles.table, { borderColor: colors.border, width: totalWidth }]}>
                 <View style={[styles.tableHeaderRow, { backgroundColor: isDark ? '#1A2B48' : '#0B162C' }]}>
@@ -379,7 +381,7 @@ export function MarkdownMessage({ content }: Props) {
 }
 
 const styles = StyleSheet.create({
-  container: { gap: 7 },
+  container: { gap: 7, flexGrow: 0, flexShrink: 1 },
   bodyText: { fontSize: 14, lineHeight: 20.5 },
   bold: { fontWeight: '800' },
   italic: { fontStyle: 'italic' },
@@ -422,7 +424,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   quoteText: { flex: 1, fontSize: 12.5, lineHeight: 18.5, fontWeight: '600' },
-  tableScroll: { marginVertical: 2 },
+  tableScroll: { marginVertical: 2, flexGrow: 0, flexShrink: 0 },
+  tableScrollContent: { flexGrow: 0, alignItems: 'flex-start' },
   table: {
     borderRadius: 12,
     borderWidth: 1,

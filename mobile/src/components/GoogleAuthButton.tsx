@@ -6,6 +6,7 @@ import * as Google from 'expo-auth-session/providers/google';
 import Svg, { Path } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { useAuthStore, User } from '../store/authStore';
+import { suppressNextAppLock } from './AppLockGate';
 import { useTheme } from '../theme/useTheme';
 import { Radius } from '../theme/tokens';
 
@@ -100,6 +101,7 @@ function ConfiguredGoogleButton({ label, disabled, onSuccess, onError }: Props) 
       onPress={() => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         onError('');
+        suppressNextAppLock(120_000);
         promptAsync();
       }}
       accessibilityRole="button"

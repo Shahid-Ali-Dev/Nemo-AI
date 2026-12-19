@@ -1390,6 +1390,7 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     borderWidth: 1,
     borderColor: '#C1ECEA',
     gap: 10,
+    overflow: 'visible',
   },
   nemoBannerTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   onlineDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Colors.success },

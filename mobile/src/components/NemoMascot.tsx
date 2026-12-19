@@ -336,7 +336,7 @@ export function NemoMascot({
       pulseScale.value = 0.88;
       pulseOpacity.value = darkSurface ? 0.58 : 0.45;
       pulseScale.value = withRepeat(
-        withTiming(1.36, { duration: 1450, easing: Easing.out(Easing.ease) }),
+        withTiming(1.28, { duration: 1450, easing: Easing.out(Easing.ease) }),
         -1,
         false
       );
@@ -351,7 +351,7 @@ export function NemoMascot({
       pulse2Scale.value = withDelay(
         680,
         withRepeat(
-          withTiming(1.42, { duration: 1450, easing: Easing.out(Easing.ease) }),
+          withTiming(1.32, { duration: 1450, easing: Easing.out(Easing.ease) }),
           -1,
           false
         )
@@ -425,7 +425,7 @@ export function NemoMascot({
     );
     tapBurstScale.value = 0.72;
     tapBurstOpacity.value = 0.75;
-    tapBurstScale.value = withTiming(1.48, { duration: 480, easing: Easing.out(Easing.cubic) });
+    tapBurstScale.value = withTiming(1.28, { duration: 460, easing: Easing.out(Easing.cubic) });
     tapBurstOpacity.value = withTiming(0, { duration: 480, easing: Easing.out(Easing.ease) });
 
     onPress?.();
@@ -620,7 +620,7 @@ export function NemoMascot({
 }
 
 const styles = StyleSheet.create({
-  container: { alignItems: 'center', justifyContent: 'center' },
+  container: { alignItems: 'center', justifyContent: 'center', overflow: 'visible' },
   ambientGlow: { position: 'absolute' },
   pulseRing: { position: 'absolute', borderWidth: 2 },
   groundShadow: { position: 'absolute', borderRadius: 999 },

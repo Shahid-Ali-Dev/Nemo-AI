@@ -83,9 +83,9 @@ export default function SplashWelcomeScreen() {
   const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const userInteractedRef = useRef(false);
 
-  const isCompact = screenHeight < 740;
-  const isVeryCompact = screenHeight < 660;
-  const mascotSize = isVeryCompact ? 98 : isCompact ? 118 : 142;
+  const isCompact = screenHeight < 810;
+  const isVeryCompact = screenHeight < 690;
+  const mascotSize = isVeryCompact ? 96 : isCompact ? 116 : 138;
 
   useEffect(() => {
     if (!hydrated) return;
@@ -226,35 +226,45 @@ export default function SplashWelcomeScreen() {
             </View>
           </View>
 
-          {/* Clean Structured Capability List (compact mode hides detail subline on very short screens) */}
-          {!isVeryCompact ? (
-            <View style={[styles.capabilityCard, isCompact && styles.capabilityCardCompact]}>
+          {/* Clean Structured Capability List (hidden on compact phones so mascot + speech stay completely clear) */}
+          {!isCompact ? (
+            <View style={styles.capabilityCard}>
               {AI_CAPABILITIES.map(({ title, detail, accent, bg, Icon }, idx) => (
                 <View
                   key={title}
                   style={[
                     styles.capabilityRow,
-                    isCompact && styles.capabilityRowCompact,
                     idx > 0 && styles.capabilityRowBorder,
                   ]}
                 >
-                  <View style={[styles.capabilityIcon, isCompact && { width: 26, height: 26 }, { backgroundColor: bg }]}>
-                    <Icon size={isCompact ? 13 : 15} color={accent} />
+                  <View style={[styles.capabilityIcon, { backgroundColor: bg }]}>
+                    <Icon size={15} color={accent} />
                   </View>
                   <View style={styles.capabilityTextWrap}>
-                    <Text style={[styles.capabilityTitle, isCompact && { fontSize: 12 }]} numberOfLines={1}>
+                    <Text style={styles.capabilityTitle} numberOfLines={1}>
                       {title}
                     </Text>
-                    {!isCompact ? (
-                      <Text style={styles.capabilityDetail} numberOfLines={1}>
-                        {detail}
-                      </Text>
-                    ) : null}
+                    <Text style={styles.capabilityDetail} numberOfLines={1}>
+                      {detail}
+                    </Text>
                   </View>
                 </View>
               ))}
             </View>
-          ) : null}
+          ) : (
+            <View style={styles.compactCapsRow}>
+              {AI_CAPABILITIES.map(({ title, accent, bg, Icon }) => (
+                <View key={title} style={styles.compactCapPill}>
+                  <View style={[styles.compactCapIcon, { backgroundColor: bg }]}>
+                    <Icon size={11} color={accent} />
+                  </View>
+                  <Text style={styles.compactCapText} numberOfLines={1}>
+                    {title.split(' ')[0]}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
       </SafeAreaView>
 
@@ -400,19 +410,51 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
     alignItems: 'center',
-    justifyContent: 'space-evenly',
+    justifyContent: 'center',
+    gap: 10,
     paddingVertical: 8,
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   stageCompact: {
     paddingVertical: 4,
-    justifyContent: 'space-between',
+    gap: 6,
+    justifyContent: 'center',
   },
   heroCenter: {
     alignItems: 'center',
     justifyContent: 'center',
     width: '100%',
-    flexShrink: 1,
+    flexShrink: 0,
+  },
+  compactCapsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  compactCapPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15, 29, 53, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.2)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  compactCapIcon: {
+    width: 18,
+    height: 18,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactCapText: {
+    color: '#E2E8F0',
+    fontSize: 11,
+    fontWeight: '700',
   },
   speechBubble: {
     backgroundColor: 'rgba(255,255,255,0.96)',
@@ -528,12 +570,12 @@ const styles = StyleSheet.create({
   },
   sheetInner: {
     paddingHorizontal: Spacing.lg,
-    paddingTop: 24,
-    paddingBottom: 14,
+    paddingTop: 22,
+    paddingBottom: 12,
   },
   sheetInnerCompact: {
-    paddingTop: 18,
-    paddingBottom: 10,
+    paddingTop: 16,
+    paddingBottom: 8,
   },
   headline: {
     fontSize: 28,

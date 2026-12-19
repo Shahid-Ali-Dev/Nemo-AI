@@ -1,5 +1,6 @@
 // mobile/src/services/feedback.ts
 import { Platform } from 'react-native';
+import { AudioPlayer, createAudioPlayer } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useAppPrefsStore } from '../store/themeStore';
 
@@ -12,6 +13,34 @@ export type FeedbackKind =
   | 'celebrate'
   | 'warning'
   | 'delete';
+
+const NATIVE_SOUND_ASSETS: Partial<Record<FeedbackKind, any>> = {
+  connect: require('../../assets/sounds/connect.wav'),
+  disconnect: require('../../assets/sounds/disconnect.wav'),
+  success: require('../../assets/sounds/success.wav'),
+  celebrate: require('../../assets/sounds/celebrate.wav'),
+  warning: require('../../assets/sounds/warning.wav'),
+  delete: require('../../assets/sounds/delete.wav'),
+  toggle: require('../../assets/sounds/toggle.wav'),
+};
+
+const nativePlayerCache: Partial<Record<FeedbackKind, AudioPlayer>> = {};
+
+function playNativeSound(kind: FeedbackKind) {
+  const asset = NATIVE_SOUND_ASSETS[kind];
+  if (!asset) return;
+  try {
+    let player = nativePlayerCache[kind];
+    if (!player) {
+      player = createAudioPlayer(asset);
+      nativePlayerCache[kind] = player;
+    }
+    player.seekTo(0).catch(() => {});
+    player.play();
+  } catch {
+    // Gracefully skip if audio focus is temporarily unavailable
+  }
+}
 
 let sharedAudioCtx: any = null;
 
@@ -58,6 +87,10 @@ function playToneSequence(
 }
 
 function triggerSound(kind: FeedbackKind) {
+  if (Platform.OS !== 'web') {
+    playNativeSound(kind);
+    return;
+  }
   switch (kind) {
     case 'connect':
       // Warm ascending two-note connect chime

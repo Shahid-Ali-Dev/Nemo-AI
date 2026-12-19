@@ -54,7 +54,8 @@ export function DonutChart({
 }: Props) {
   const { colors } = useTheme();
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const radius = (size - strokeWidth) / 2;
+  const focusExpansion = 6; // Headroom so expanded active slice never clips at SVG bounds
+  const radius = (size - strokeWidth - focusExpansion * 2) / 2;
   const circumference = 2 * Math.PI * radius;
   const center = size / 2;
 
@@ -91,7 +92,7 @@ export function DonutChart({
                 r={radius}
                 stroke={slice.color}
                 strokeOpacity={dimmed ? 0.28 : 1}
-                strokeWidth={isFocused ? strokeWidth + 5 : strokeWidth}
+                strokeWidth={isFocused ? strokeWidth + focusExpansion : strokeWidth}
                 strokeDasharray={`${Math.max(dashLength - 2.5, 1)} ${circumference}`}
                 strokeDashoffset={offset + circumference / 4}
                 strokeLinecap="butt"

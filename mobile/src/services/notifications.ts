@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { useRouter } from 'expo-router';
+import { suppressNextAppLock } from '../components/AppLockGate';
 
 const CHANNEL_ID = 'nemo-alerts';
 
@@ -67,6 +68,7 @@ export async function ensureNotificationPermissions(): Promise<boolean> {
   }
   const { status: existing } = await Notifications.getPermissionsAsync();
   if (existing === 'granted') return true;
+  suppressNextAppLock(60_000);
   const { status } = await Notifications.requestPermissionsAsync();
   return status === 'granted';
 }

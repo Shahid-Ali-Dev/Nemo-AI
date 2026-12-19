@@ -43,6 +43,7 @@ import {
 import { NemoMascot, NemoMood } from '../../src/components/NemoMascot';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { VoiceWaveform } from '../../src/components/VoiceWaveform';
+import { suppressNextAppLock } from '../../src/components/AppLockGate';
 import { API_BASE_URL, apiRequest, appendFileToFormData } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { useOnboardingStore } from '../../src/store/onboardingStore';
@@ -229,6 +230,7 @@ export default function OnboardingFlowScreen() {
     try {
       setErrorMsg('');
       await stopNemoSpeech();
+      suppressNextAppLock(60_000);
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setErrorMsg('Microphone permission is needed for Voice Mode. You can switch to Manual anytime.');

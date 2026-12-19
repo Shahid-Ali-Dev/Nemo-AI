@@ -1,6 +1,7 @@
 // mobile/src/services/api.ts
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import { File as ExpoFile } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
 function resolveApiBaseUrl(): string {
@@ -146,9 +147,10 @@ export function warmBackend(): void {
 }
 
 /**
- * Cross-platform file attachment helper for FormData.
- * Uses a real Blob/File on Web (where RN's `{ uri, name, type }` object is ignored)
- * and the standard descriptor object on iOS/Android.
+ * Cross-platform file attachment helper for FormData (Expo SDK 58 / WinterCG fetch compatible).
+ * - Web: uses real Blob/File directly.
+ * - iOS/Android: uses expo-file-system `File` (implements `.bytes()` + Blob) so Expo's
+ *   `convertFormData` never throws "Unsupported FormDataPart implementation".
  */
 export async function appendFileToFormData(
   form: FormData,
@@ -166,9 +168,21 @@ export async function appendFileToFormData(
     form.append(field, typedBlob, asset.name);
     return;
   }
-  form.append(field, {
-    uri: asset.uri,
-    name: asset.name,
-    type: asset.type,
-  } as any);
+
+  try {
+    const nativeFile = new ExpoFile(asset.uri);
+    if (nativeFile.exists) {
+      // Pass a thin Blob-compatible wrapper only if filename/type needs overriding,
+      // while preserving `.bytes()` for Expo's convertFormData.js.
+      form.append(field, nativeFile as any, asset.name);
+      return;
+    }
+  } catch {
+    // Fall through to Blob fallback below (e.g. non-file:// content URIs)
+  }
+
+  const res = await fetch(asset.uri);
+  const blob = await res.blob();
+  const typedBlob = blob.type ? blob : new Blob([blob], { type: asset.type });
+  form.append(field, typedBlob, asset.name);
 }

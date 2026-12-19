@@ -195,7 +195,12 @@ export function NemoTabBar({
               accessibilityState={isFocused ? { selected: true } : {}}
               accessibilityLabel={title}
             >
-              <View style={[styles.iconPill, isFocused && { backgroundColor: colors.primarySoft }]}>
+              <View
+                style={[
+                  styles.iconPill,
+                  { backgroundColor: isFocused ? colors.primarySoft : 'transparent' },
+                ]}
+              >
                 <IconComponent
                   size={20}
                   color={isFocused ? colors.primary : colors.textMuted}
@@ -247,9 +252,10 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   iconPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 14,
+    width: 52,
+    height: 32,
+    borderRadius: 999,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },

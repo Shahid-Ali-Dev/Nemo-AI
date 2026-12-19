@@ -3,7 +3,10 @@
     "name": "Nemo AI",
     "slug": "nemo-ai",
     "version": "1.0.0",
-    "scheme": "nemo",
+    "scheme": [
+      "nemo",
+      "com.nemoai.finance"
+    ],
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
@@ -19,6 +22,25 @@
       "permissions": [
         "RECORD_AUDIO",
         "POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "com.nemoai.finance",
+              "path": "/oauthredirect"
+            },
+            {
+              "scheme": "com.googleusercontent.apps.811432147318-dpbcfs317vis5fsspps55n8vnb4i0v60",
+              "path": "/oauth2redirect/google"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "web": {
