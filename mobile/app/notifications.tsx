@@ -39,6 +39,7 @@ import {
   useNotificationStore,
 } from '../src/store/notificationStore';
 import { useTheme } from '../src/theme/useTheme';
+import { playFeedback, playHaptic } from '../src/services/feedback';
 import { Radius, Shadow, Spacing } from '../src/theme/tokens';
 
 const QUICK_TEMPLATES = [
@@ -157,6 +158,7 @@ export default function NotificationsCenterScreen() {
   };
 
   const applyTemplate = (tpl: (typeof QUICK_TEMPLATES)[number]) => {
+    playHaptic('selection');
     setTitle(tpl.title);
     setBody(tpl.body);
     setTargetRoute(tpl.route);
@@ -164,8 +166,10 @@ export default function NotificationsCenterScreen() {
   };
 
   const handleSaveReminder = async () => {
-    if (!title.trim()) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    if (!title.trim()) {
+      playFeedback('warning');
+      return;
+    }
     const dom = Math.min(Math.max(Number(dayOfMonth) || 1, 1), 28);
     const numDelay = Math.max(Number(delayVal) || 1, 1);
     const delaySec = delayUnit === 'hr' ? numDelay * 3600 : numDelay * 60;
@@ -182,6 +186,7 @@ export default function NotificationsCenterScreen() {
       route: targetRoute,
       enabled: true,
     });
+    playFeedback('success');
     setTitle('');
     setBody('');
     setTab('reminders');
@@ -240,7 +245,10 @@ export default function NotificationsCenterScreen() {
       <View style={[styles.segWrap, { backgroundColor: colors.surfaceMuted }]}>
         <Pressable
           style={[styles.segBtn, tab === 'alerts' && { backgroundColor: isDark ? colors.primary : colors.heroDark }]}
-          onPress={() => setTab('alerts')}
+          onPress={() => {
+            playHaptic('selection');
+            setTab('alerts');
+          }}
         >
           <Bell size={14} color={tab === 'alerts' ? (isDark ? '#0B162C' : '#FFF') : colors.textSecondary} />
           <Text style={[styles.segText, { color: tab === 'alerts' ? (isDark ? '#0B162C' : '#FFF') : colors.textSecondary }]}>
@@ -249,7 +257,10 @@ export default function NotificationsCenterScreen() {
         </Pressable>
         <Pressable
           style={[styles.segBtn, tab === 'reminders' && { backgroundColor: isDark ? colors.primary : colors.heroDark }]}
-          onPress={() => setTab('reminders')}
+          onPress={() => {
+            playHaptic('selection');
+            setTab('reminders');
+          }}
         >
           <Clock size={14} color={tab === 'reminders' ? (isDark ? '#0B162C' : '#FFF') : colors.textSecondary} />
           <Text style={[styles.segText, { color: tab === 'reminders' ? (isDark ? '#0B162C' : '#FFF') : colors.textSecondary }]}>
@@ -363,7 +374,13 @@ export default function NotificationsCenterScreen() {
                             {dayLabel} · {r.cadence === 'once' ? 'Scheduled' : timeStr}
                           </Text>
                         </View>
-                        <Pressable onPress={() => deleteCustomReminder(r.id)} hitSlop={8}>
+                        <Pressable
+                          onPress={() => {
+                            playFeedback('delete');
+                            deleteCustomReminder(r.id);
+                          }}
+                          hitSlop={8}
+                        >
                           <Trash2 size={14} color={colors.danger} />
                         </Pressable>
                       </View>
@@ -457,7 +474,10 @@ export default function NotificationsCenterScreen() {
                         styles.chip,
                         { backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border },
                       ]}
-                      onPress={() => setCadence(c)}
+                      onPress={() => {
+                        playHaptic('selection');
+                        setCadence(c);
+                      }}
                     >
                       <Text style={[styles.chipText, { color: active ? colors.onPrimary : colors.text }]}>
                         {c.charAt(0).toUpperCase() + c.slice(1)}
@@ -487,7 +507,10 @@ export default function NotificationsCenterScreen() {
                             styles.chip,
                             { paddingVertical: 11, backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border },
                           ]}
-                          onPress={() => setDelayUnit(u)}
+                          onPress={() => {
+                            playHaptic('selection');
+                            setDelayUnit(u);
+                          }}
                         >
                           <Text style={[styles.chipText, { color: active ? colors.onPrimary : colors.text }]}>
                             {u === 'min' ? 'Minutes' : 'Hours'}
@@ -529,7 +552,10 @@ export default function NotificationsCenterScreen() {
                             styles.chip,
                             { backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border },
                           ]}
-                          onPress={() => setWeekday(w.val)}
+                          onPress={() => {
+                            playHaptic('selection');
+                            setWeekday(w.val);
+                          }}
                         >
                           <Text style={[styles.chipText, { color: active ? colors.onPrimary : colors.text }]}>
                             {w.label}
@@ -567,7 +593,10 @@ export default function NotificationsCenterScreen() {
                         styles.chip,
                         { backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border },
                       ]}
-                      onPress={() => setTargetRoute(tr.route)}
+                      onPress={() => {
+                        playHaptic('selection');
+                        setTargetRoute(tr.route);
+                      }}
                     >
                       <Text style={[styles.chipText, { color: active ? colors.onPrimary : colors.text }]}>
                         {tr.label}

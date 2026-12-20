@@ -292,9 +292,10 @@ export default function SettingsScreen() {
       setPendingCurrency(null);
       setEditProfileOpen(false);
       setCurrencyOpen(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playFeedback('success');
       showToast(res.converted ? `Converted all amounts to ${cleanCurr}.` : 'Saved changes.');
     } catch (err: any) {
+      playFeedback('warning');
       showToast(err.message || 'Could not update profile.');
     }
   };
@@ -307,6 +308,7 @@ export default function SettingsScreen() {
         await handleLogout();
       } else if (action === 'clear_chats') {
         await apiRequest('/api/chat/sessions', { method: 'DELETE' });
+        playFeedback('delete');
         showToast('Conversation history cleared.');
       } else if (action === 'delete_account') {
         await apiRequest('/api/settings/account', { method: 'DELETE' });
@@ -329,7 +331,7 @@ export default function SettingsScreen() {
     setPinEnabled(true);
     setPinDraft('');
     setPinModalOpen(false);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    playFeedback('success');
     showToast('App Lock PIN enabled.');
   };
 
@@ -361,7 +363,7 @@ export default function SettingsScreen() {
       setPwSaving(true);
       const res = await setPassword(newPw, hasPw ? currPw : undefined);
       setPwModalOpen(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playFeedback('success');
       showToast(res.message || 'Password updated.');
     } catch (err: any) {
       setPwError(err?.message || 'Could not update password.');
@@ -426,7 +428,7 @@ export default function SettingsScreen() {
       });
       if (res.user) setUser(res.user);
       setDeleteModalOpen(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      playFeedback('warning');
       showToast(res.message || 'Account scheduled for deletion in 30 days.');
     } catch (err: any) {
       setDeleteError(err?.message || 'Could not schedule deletion.');
@@ -443,7 +445,7 @@ export default function SettingsScreen() {
         { method: 'POST' }
       );
       if (res.user) setUser(res.user);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playFeedback('success');
       showToast(res.message || 'Account deletion cancelled!');
     } catch (err: any) {
       showToast(err?.message || 'Could not cancel deletion.');
@@ -459,6 +461,7 @@ export default function SettingsScreen() {
     } else {
       await setStoredAppPin(null);
       setPinEnabled(false);
+      playFeedback('toggle');
       showToast('App Lock PIN removed.');
     }
   };

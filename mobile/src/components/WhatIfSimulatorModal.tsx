@@ -127,7 +127,6 @@ export function WhatIfSimulatorModal({
 
   const handleApply = async () => {
     if (!simulation || simulation.updates.length === 0) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setApplying(true);
     try {
       await onApplyBudgets(simulation.updates);

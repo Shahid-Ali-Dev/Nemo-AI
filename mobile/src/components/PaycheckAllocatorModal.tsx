@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
+import { playHaptic } from '../services/feedback';
 import { Minus, Plus, Wand2, X } from 'lucide-react-native';
 import { useTheme } from '../theme/useTheme';
 import { Radius, Shadow, Spacing } from '../theme/tokens';
@@ -44,7 +44,7 @@ export function PaycheckAllocatorModal({
   const [applying, setApplying] = useState(false);
 
   const adjust = (bucket: 'needs' | 'wants' | 'savings', delta: number) => {
-    Haptics.selectionAsync().catch(() => {});
+    playHaptic('selection');
     if (bucket === 'needs') {
       const nextNeeds = Math.min(80, Math.max(20, needsPct + delta));
       const diff = nextNeeds - needsPct;
@@ -79,7 +79,6 @@ export function PaycheckAllocatorModal({
     setApplying(true);
     try {
       await onApply({ needsPct, wantsPct, savingsPct });
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       onClose();
     } finally {
       setApplying(false);
@@ -112,7 +111,10 @@ export function PaycheckAllocatorModal({
             </View>
             <Pressable
               style={[styles.closeBtn, { backgroundColor: colors.surfaceMuted }]}
-              onPress={onClose}
+              onPress={() => {
+                playHaptic('selection');
+                onClose();
+              }}
             >
               <X size={18} color={colors.textSecondary} />
             </Pressable>
@@ -133,7 +135,7 @@ export function PaycheckAllocatorModal({
                     },
                   ]}
                   onPress={() => {
-                    Haptics.selectionAsync().catch(() => {});
+                    playHaptic('selection');
                     setNeedsPct(p.needs);
                     setWantsPct(p.wants);
                     setSavingsPct(p.savings);

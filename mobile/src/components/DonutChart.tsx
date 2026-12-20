@@ -6,6 +6,7 @@ import { BreakdownSlice } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
 import { Radius } from '../theme/tokens';
 import { formatCurrency } from '../utils/format';
+import { playHaptic } from '../services/feedback';
 
 export function BasisBadge({
   basis,
@@ -70,7 +71,10 @@ export function DonutChart({
     <View style={[styles.wrap, isStacked && styles.wrapStacked]}>
       <Pressable
         style={{ width: effectiveSize, height: effectiveSize, alignItems: 'center', justifyContent: 'center' }}
-        onPress={() => setFocusedIndex(null)}
+        onPress={() => {
+          if (focusedIndex !== null) playHaptic('selection');
+          setFocusedIndex(null);
+        }}
       >
         <Svg width={effectiveSize} height={effectiveSize}>
           <Circle
@@ -133,7 +137,10 @@ export function DonutChart({
                 styles.legendRow,
                 isFocused && { backgroundColor: colors.primarySoft, borderColor: `${slice.color}55`, borderWidth: 1 },
               ]}
-              onPress={() => setFocusedIndex(isFocused ? null : idx)}
+              onPress={() => {
+                playHaptic('selection');
+                setFocusedIndex(isFocused ? null : idx);
+              }}
             >
               <View style={[styles.dot, { backgroundColor: slice.color }]} />
               <View style={{ flex: 1, minWidth: 0 }}>

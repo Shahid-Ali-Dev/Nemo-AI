@@ -13,7 +13,6 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Haptics from 'expo-haptics';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import {
   Calendar,
@@ -33,6 +32,7 @@ import { GoalCelebrationModal } from '../../src/components/GoalCelebrationModal'
 import { PaycheckAllocatorModal } from '../../src/components/PaycheckAllocatorModal';
 import { WhatIfSimulatorModal } from '../../src/components/WhatIfSimulatorModal';
 import { FloatingToast, ToastTone } from '../../src/components/FloatingToast';
+import { playFeedback, playHaptic } from '../../src/services/feedback';
 import { BudgetItem, SavingsGoalItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
@@ -115,6 +115,7 @@ export default function BudgetsScreen() {
   );
 
   const openBudgetModal = (cat: string, existingLimit?: number) => {
+    playHaptic('light');
     setBudgetCat(cat);
     setBudgetLimit(existingLimit ? String(existingLimit) : '');
     setBudgetModal(true);
@@ -122,14 +123,18 @@ export default function BudgetsScreen() {
 
   const saveBudget = async () => {
     const val = Number(budgetLimit.replace(/[^0-9.]/g, ''));
-    if (!val || val <= 0) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    if (!val || val <= 0) {
+      playFeedback('warning');
+      return;
+    }
     setBudgetModal(false);
     try {
       await upsertBudget(budgetCat, val);
+      playFeedback('success');
       showToast(`${budgetCat === 'overall' ? 'Overall' : budgetCat} budget saved.`);
       setBudgetLimit('');
     } catch (err: any) {
+      playFeedback('warning');
       showToast(err.message || 'Could not save budget.', 'error');
     }
   };
@@ -137,6 +142,7 @@ export default function BudgetsScreen() {
   const applySmartBudgetPlan = async (plan: { needsPct: number; wantsPct: number; savingsPct: number }) => {
     const income = dashboard?.summary?.total_income || 0;
     if (income <= 0) {
+      playFeedback('warning');
       showToast('Add your monthly income first to allocate your paycheck.');
       return;
     }
@@ -152,15 +158,18 @@ export default function BudgetsScreen() {
       await upsertBudget('Food & Dining', Math.round(wants * 0.34));
       await upsertBudget('Shopping', Math.round(wants * 0.38));
       await upsertBudget('Entertainment', Math.round(wants * 0.28));
+      playFeedback('success');
       showToast(`Applied ${plan.needsPct}/${plan.wantsPct}/${plan.savingsPct} paycheck plan!`);
     } catch (err: any) {
-      showToast(err.message || 'Could not apply paycheck plan.');
+      playFeedback('warning');
+      showToast(err.message || 'Could not apply paycheck plan.', 'error');
     } finally {
       setSmartLoading(false);
     }
   };
 
   const openCreateGoal = () => {
+    playHaptic('light');
     setEditingGoalId(null);
     setGoalName('');
     setGoalTarget('');
@@ -170,6 +179,7 @@ export default function BudgetsScreen() {
   };
 
   const openEditGoal = (g: SavingsGoalItem) => {
+    playHaptic('selection');
     setEditingGoalId(g.id);
     setGoalName(g.name);
     setGoalTarget(String(g.target_amount));
@@ -181,8 +191,10 @@ export default function BudgetsScreen() {
   const saveGoal = async () => {
     const target = Number(goalTarget.replace(/[^0-9.]/g, ''));
     const curr = Number(goalCurrent.replace(/[^0-9.]/g, '')) || 0;
-    if (!goalName.trim() || !target || target <= 0) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    if (!goalName.trim() || !target || target <= 0) {
+      playFeedback('warning');
+      return;
+    }
     setGoalModal(false);
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(goalDate.trim()) ? goalDate.trim() : null;
     try {
@@ -193,9 +205,11 @@ export default function BudgetsScreen() {
           current_amount: curr,
           target_date: cleanDate,
         });
+        playFeedback('success');
         showToast('Savings goal updated.');
       } else {
         await createGoal(goalName.trim(), target, curr, cleanDate);
+        playFeedback('success');
         showToast('New savings goal created!');
       }
       setGoalName('');
@@ -204,7 +218,8 @@ export default function BudgetsScreen() {
       setGoalDate('');
       setEditingGoalId(null);
     } catch (err: any) {
-      showToast(err.message || 'Could not save goal.');
+      playFeedback('warning');
+      showToast(err.message || 'Could not save goal.', 'error');
     }
   };
 
@@ -214,16 +229,18 @@ export default function BudgetsScreen() {
     remaining: number,
     amount: number
   ) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    playHaptic('medium');
     try {
       await contributeGoal(id, amount);
       if (amount >= remaining && remaining > 0) {
         setCelebrateMsg(`Woohoo! You just completed your "${name}" goal!`);
       } else {
+        playFeedback('success');
         showToast(`Added ${formatCurrency(amount, currency)} to ${name}`);
       }
     } catch (err: any) {
-      showToast(err.message || 'Could not update goal.');
+      playFeedback('warning');
+      showToast(err.message || 'Could not update goal.', 'error');
     }
   };
 
@@ -314,7 +331,7 @@ export default function BudgetsScreen() {
             <Pressable
               style={[styles.toolBtn, { backgroundColor: colors.indigoSoft, borderColor: isDark ? 'rgba(129,140,248,0.3)' : '#C7D2FE' }]}
               onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                playHaptic('light');
                 setSimOpen(true);
               }}
             >
@@ -326,9 +343,11 @@ export default function BudgetsScreen() {
               disabled={smartLoading}
               onPress={() => {
                 if ((dashboard?.summary?.total_income || 0) <= 0) {
+                  playFeedback('warning');
                   showToast('Add your monthly income first to allocate your paycheck.');
                   return;
                 }
+                playHaptic('light');
                 setAllocatorOpen(true);
               }}
             >
@@ -400,7 +419,7 @@ export default function BudgetsScreen() {
                 ]}
                 hitSlop={4}
                 onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  playHaptic('light');
                   router.push({
                     pathname: '/(tabs)/nemo',
                     params: { prompt: 'Auto-plan my 50/30/20 monthly budgets based on my income and spending' },
@@ -590,6 +609,7 @@ export default function BudgetsScreen() {
                   </View>
                   <Pressable
                     onPress={() => {
+                      playHaptic('medium');
                       setConfirmDeleteItem({ kind: 'budget', id: b.id, label: `${b.category} budget` });
                       setConfirmItemOpen(true);
                     }}
@@ -657,6 +677,7 @@ export default function BudgetsScreen() {
                   </Pressable>
                   <Pressable
                     onPress={() => {
+                      playHaptic('medium');
                       setConfirmDeleteItem({ kind: 'goal', id: g.id, label: g.name });
                       setConfirmItemOpen(true);
                     }}
@@ -712,6 +733,7 @@ export default function BudgetsScreen() {
                 <Pressable
                   style={[styles.customAmtChip, { backgroundColor: colors.surfaceMuted }]}
                   onPress={() => {
+                    playHaptic('selection');
                     setCustomAddGoal(g);
                     setCustomAddAmt('');
                   }}
@@ -738,7 +760,13 @@ export default function BudgetsScreen() {
           <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Set Monthly Budget</Text>
-              <Pressable onPress={() => setBudgetModal(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  playHaptic('selection');
+                  setBudgetModal(false);
+                }}
+                hitSlop={8}
+              >
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
@@ -753,7 +781,10 @@ export default function BudgetsScreen() {
                 <Pressable
                   key={c}
                   style={[styles.catChip, { backgroundColor: active ? colors.primary : colors.bg, borderColor: active ? colors.primary : colors.border }]}
-                  onPress={() => setBudgetCat(c)}
+                  onPress={() => {
+                    playHaptic('selection');
+                    setBudgetCat(c);
+                  }}
                 >
                   <Text style={[styles.catChipText, { color: active ? colors.onPrimary : colors.text }]}>
                     {c === 'overall' ? 'Overall Monthly' : c}
@@ -793,7 +824,13 @@ export default function BudgetsScreen() {
               <Text style={styles.modalTitle}>
                 {editingGoalId ? 'Edit Savings Goal' : 'Create Savings Goal'}
               </Text>
-              <Pressable onPress={() => setGoalModal(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  playHaptic('selection');
+                  setGoalModal(false);
+                }}
+                hitSlop={8}
+              >
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
@@ -850,7 +887,13 @@ export default function BudgetsScreen() {
           <View style={styles.dialog}>
             <View style={styles.rowBetween}>
               <Text style={styles.modalTitle}>Add to {customAddGoal?.name}</Text>
-              <Pressable onPress={() => setCustomAddGoal(null)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  playHaptic('selection');
+                  setCustomAddGoal(null);
+                }}
+                hitSlop={8}
+              >
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
@@ -888,10 +931,16 @@ export default function BudgetsScreen() {
         currency={currency}
         onClose={() => setSimOpen(false)}
         onApplyBudgets={async (updates) => {
-          for (const u of updates) {
-            await upsertBudget(u.category, u.monthlyLimit);
+          try {
+            for (const u of updates) {
+              await upsertBudget(u.category, u.monthlyLimit);
+            }
+            playFeedback('success');
+            showToast(`Applied ${updates.length} simulated budget${updates.length > 1 ? 's' : ''}!`);
+          } catch (err: any) {
+            playFeedback('warning');
+            showToast(err?.message || 'Could not apply budgets.', 'error');
           }
-          showToast(`Applied ${updates.length} simulated budget${updates.length > 1 ? 's' : ''}!`);
         }}
       />
 
@@ -913,7 +962,10 @@ export default function BudgetsScreen() {
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Pressable
                 style={{ flex: 1, backgroundColor: colors.surfaceMuted, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' }}
-                onPress={() => setConfirmItemOpen(false)}
+                onPress={() => {
+                  playHaptic('selection');
+                  setConfirmItemOpen(false);
+                }}
               >
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Cancel</Text>
               </Pressable>
@@ -926,9 +978,10 @@ export default function BudgetsScreen() {
                   try {
                     if (target.kind === 'budget') await deleteBudget(target.id);
                     else await deleteGoal(target.id);
-                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                    playFeedback('delete');
                     showToast(`Deleted ${target.label}.`, 'delete');
                   } catch (err: any) {
+                    playFeedback('warning');
                     showToast(err?.message || 'Could not delete item.', 'error');
                   }
                 }}

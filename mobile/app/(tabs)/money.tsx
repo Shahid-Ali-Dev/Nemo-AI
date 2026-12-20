@@ -1,20 +1,19 @@
 // mobile/app/(tabs)/money.tsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import * as FileSystem from 'expo-file-system/legacy';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -30,6 +29,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   MessageCircle,
   MessageSquareText,
   Plus,
@@ -41,7 +41,12 @@ import {
 import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { MerchantIcon } from '../../src/components/MerchantIcon';
 import { API_BASE_URL, apiRequest, getStoredToken } from '../../src/services/api';
-import { playFeedback } from '../../src/services/feedback';
+import { playFeedback, playHaptic } from '../../src/services/feedback';
+import {
+  getSavedExportDirectoryLabel,
+  pickExportDirectory,
+  saveExportedFile,
+} from '../../src/services/fileExport';
 import { TransactionItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
@@ -142,6 +147,26 @@ export default function MoneyScreen() {
   // Multi-format Export Sheet State
   const [exportOpen, setExportOpen] = useState(false);
   const [exportingFmt, setExportingFmt] = useState<string | null>(null);
+  const [savedExportFolder, setSavedExportFolder] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (exportOpen && Platform.OS === 'android') {
+      getSavedExportDirectoryLabel().then(setSavedExportFolder).catch(() => {});
+    }
+  }, [exportOpen]);
+
+  const handleChangeExportFolder = async () => {
+    playHaptic('selection');
+    try {
+      const label = await pickExportDirectory();
+      if (label) {
+        setSavedExportFolder(label);
+        playFeedback('success');
+      }
+    } catch {
+      playFeedback('warning');
+    }
+  };
 
   const handleParseSms = async () => {
     if (smsText.trim().length < 5) {
@@ -210,8 +235,9 @@ export default function MoneyScreen() {
         setSmsCurrencyMismatch(null);
       }
       setModalOpen(true);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playFeedback('success');
     } catch (err: any) {
+      playFeedback('warning');
       setSmsError(err.message || 'Could not parse SMS text.');
     } finally {
       setSmsLoading(false);
@@ -381,7 +407,6 @@ export default function MoneyScreen() {
         showToast(`${formType === 'income' ? 'Income' : 'Expense'} added.`, 'success');
       }
       playFeedback('success');
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       loadList();
     } catch (err: any) {
       setFormError(err.message || 'Could not save transaction.');
@@ -414,11 +439,13 @@ export default function MoneyScreen() {
 
   const runExport = async (fmt: 'csv' | 'xls' | 'json' | 'pdf') => {
     if (filteredTxns.length === 0) {
+      playFeedback('warning');
       setExportOpen(false);
       showToast('No transactions to export.');
       return;
     }
 
+    playHaptic('light');
     const periodTag = periodFilter === 'month' ? selectedMonth : 'all';
     const baseName = `nemo_transactions_${periodTag}`;
     const fileName = `${baseName}.${fmt}`;
@@ -461,8 +488,11 @@ export default function MoneyScreen() {
           const a = document.createElement('a');
           a.href = url;
           a.download = fileName;
+          document.body.appendChild(a);
           a.click();
-          URL.revokeObjectURL(url);
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          playFeedback('success');
           setExportOpen(false);
           showToast(`Exported ${filteredTxns.length} records as .pdf`, 'success');
         } else {
@@ -473,19 +503,26 @@ export default function MoneyScreen() {
               body: bodyPayload,
             }
           );
-          const uri = `${FileSystem.cacheDirectory || ''}${res.filename || fileName}`;
-          await FileSystem.writeAsStringAsync(uri, res.base64, {
-            encoding: FileSystem.EncodingType.Base64,
+          const safeName = res.filename || fileName;
+          const saved = await saveExportedFile({
+            fileName: safeName,
+            mimeType: 'application/pdf',
+            data: res.base64,
+            encoding: 'base64',
           });
+          if (saved.status === 'cancelled') {
+            return;
+          }
+          if (Platform.OS === 'android' && saved.location) {
+            setSavedExportFolder(saved.location);
+          }
+          playFeedback('success');
           setExportOpen(false);
-          await Share.share({
-            title: res.filename || fileName,
-            url: uri,
-          }).catch(() => {});
-          showToast(`Prepared ${res.filename || fileName} (${filteredTxns.length} records)`, 'success');
+          const where = saved.location ? ` to ${saved.location}` : '';
+          showToast(`Saved ${safeName}${where}`, 'success');
         }
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       } catch (err: any) {
+        playFeedback('warning');
         showToast(err?.message || 'Could not export .pdf', 'error');
       } finally {
         setExportingFmt(null);
@@ -563,29 +600,29 @@ export default function MoneyScreen() {
 
     setExportingFmt(fmt);
     try {
-      if (Platform.OS === 'web' && typeof document !== 'undefined') {
-        const blob = new Blob([content], { type: mimeType });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        a.click();
-        URL.revokeObjectURL(url);
-        setExportOpen(false);
-        showToast(`Exported ${filteredTxns.length} records as .${fmt}`, 'success');
-      } else {
-        const uri = `${FileSystem.cacheDirectory || ''}${fileName}`;
-        await FileSystem.writeAsStringAsync(uri, content, { encoding: FileSystem.EncodingType.UTF8 });
-        setExportOpen(false);
-        await Share.share({
-          title: fileName,
-          message: fmt === 'csv' || fmt === 'json' ? content.slice(0, 12000) : `Saved ${fileName} (${filteredTxns.length} records)`,
-          url: uri,
-        }).catch(() => {});
-        showToast(`Prepared ${fileName} (${filteredTxns.length} records)`, 'success');
+      const saved = await saveExportedFile({
+        fileName,
+        mimeType,
+        data: content,
+        encoding: 'utf8',
+      });
+      if (saved.status === 'cancelled') {
+        return;
       }
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      if (Platform.OS === 'android' && saved.location) {
+        setSavedExportFolder(saved.location);
+      }
+      playFeedback('success');
+      setExportOpen(false);
+      const where = saved.location ? ` to ${saved.location}` : '';
+      showToast(
+        Platform.OS === 'web'
+          ? `Exported ${filteredTxns.length} records as .${fmt}`
+          : `Saved ${fileName}${where}`,
+        'success'
+      );
     } catch (err: any) {
+      playFeedback('warning');
       showToast(err?.message || `Could not export .${fmt}`, 'error');
     } finally {
       setExportingFmt(null);
@@ -738,7 +775,13 @@ export default function MoneyScreen() {
             onChangeText={setSearchQuery}
           />
           {searchQuery.length > 0 ? (
-            <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+            <Pressable
+              onPress={() => {
+                playHaptic('selection');
+                setSearchQuery('');
+              }}
+              hitSlop={8}
+            >
               <X size={16} color={colors.textMuted} />
             </Pressable>
           ) : null}
@@ -754,7 +797,10 @@ export default function MoneyScreen() {
             <View style={[styles.monthPill, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <Pressable
                 style={[styles.monthBtn, { backgroundColor: colors.surfaceMuted }]}
-                onPress={() => setSelectedMonth(shiftMonthKey(selectedMonth, -1))}
+                onPress={() => {
+                  playHaptic('selection');
+                  setSelectedMonth(shiftMonthKey(selectedMonth, -1));
+                }}
               >
                 <ChevronLeft size={14} color={colors.heroDark} />
               </Pressable>
@@ -762,7 +808,10 @@ export default function MoneyScreen() {
               <Pressable
                 style={[styles.monthBtn, { backgroundColor: colors.surfaceMuted }, selectedMonth === currentMonth && { opacity: 0.35 }]}
                 disabled={selectedMonth === currentMonth}
-                onPress={() => setSelectedMonth(shiftMonthKey(selectedMonth, 1))}
+                onPress={() => {
+                  playHaptic('selection');
+                  setSelectedMonth(shiftMonthKey(selectedMonth, 1));
+                }}
               >
                 <ChevronRight size={14} color={colors.heroDark} />
               </Pressable>
@@ -774,7 +823,10 @@ export default function MoneyScreen() {
               styles.filterPill,
               { backgroundColor: periodFilter === 'all' ? colors.primary : colors.surface, borderColor: periodFilter === 'all' ? colors.primary : colors.border },
             ]}
-            onPress={() => setPeriodFilter(periodFilter === 'month' ? 'all' : 'month')}
+            onPress={() => {
+              playHaptic('selection');
+              setPeriodFilter(periodFilter === 'month' ? 'all' : 'month');
+            }}
           >
             <Text style={[styles.filterText, { color: periodFilter === 'all' ? colors.onPrimary : colors.textSecondary }]}>
               {periodFilter === 'month' ? 'All Time' : 'This Month'}
@@ -826,7 +878,10 @@ export default function MoneyScreen() {
                   styles.catChip,
                   { backgroundColor: active ? colors.primary : colors.surface, borderColor: active ? colors.primary : colors.border },
                 ]}
-                onPress={() => setCatFilter(c)}
+                onPress={() => {
+                  playHaptic('selection');
+                  setCatFilter(c);
+                }}
               >
                 <Text style={[styles.catChipText, { color: active ? (isDark ? '#0B162C' : '#FFF') : colors.text }]}>
                   {c}
@@ -899,6 +954,7 @@ export default function MoneyScreen() {
                         </Pressable>
                         <Pressable
                           onPress={() => {
+                            playHaptic('medium');
                             setConfirmDelete(t);
                             setConfirmDeleteOpen(true);
                           }}
@@ -1082,7 +1138,10 @@ export default function MoneyScreen() {
                   <Pressable
                     key={c}
                     style={[styles.catChip, category === c && styles.catChipActive]}
-                    onPress={() => setCategory(c)}
+                    onPress={() => {
+                      playHaptic('selection');
+                      setCategory(c);
+                    }}
                   >
                     <Text style={[styles.catChipText, category === c && styles.catChipTextActive]}>
                       {c}
@@ -1116,6 +1175,7 @@ export default function MoneyScreen() {
                     key={f.key}
                     style={[styles.catChip, frequency === f.key && styles.catChipActive]}
                     onPress={() => {
+                      playHaptic('selection');
                       setFrequency(f.key);
                       setIsRecurring(f.key !== 'one_time');
                     }}
@@ -1131,7 +1191,10 @@ export default function MoneyScreen() {
                 <Text style={styles.label}>Recurring payment / subscription</Text>
                 <Switch
                   value={isRecurring}
-                  onValueChange={setIsRecurring}
+                  onValueChange={(v) => {
+                    playHaptic('selection');
+                    setIsRecurring(v);
+                  }}
                   trackColor={{ true: colors.primary, false: colors.border }}
                 />
               </View>
@@ -1143,7 +1206,13 @@ export default function MoneyScreen() {
               </Pressable>
 
               {editingId ? (
-                <Pressable style={styles.askAboutBtn} onPress={askNemoAboutTxn}>
+                <Pressable
+                  style={styles.askAboutBtn}
+                  onPress={() => {
+                    playHaptic('light');
+                    askNemoAboutTxn();
+                  }}
+                >
                   <MessageCircle size={14} color={colors.primary} />
                   <Text style={styles.askAboutText}>Ask Nemo about this transaction</Text>
                 </Pressable>
@@ -1244,7 +1313,13 @@ export default function MoneyScreen() {
                   {filteredTxns.length} record{filteredTxns.length === 1 ? '' : 's'} · {periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'long') : 'All Time'}
                 </Text>
               </View>
-              <Pressable onPress={() => setExportOpen(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  playHaptic('selection');
+                  setExportOpen(false);
+                }}
+                hitSlop={8}
+              >
                 <X size={19} color={colors.textMuted} />
               </Pressable>
             </View>
@@ -1260,6 +1335,7 @@ export default function MoneyScreen() {
                 style={({ pressed }) => [
                   styles.exportOption,
                   { backgroundColor: colors.bg, borderColor: colors.border },
+                  exportingFmt !== null && exportingFmt !== fmt && { opacity: 0.55 },
                   pressed && { opacity: 0.85 },
                 ]}
                 disabled={exportingFmt !== null}
@@ -1274,9 +1350,39 @@ export default function MoneyScreen() {
                   </Text>
                   <Text style={[styles.exportSub, { color: colors.textMuted }]}>{sub}</Text>
                 </View>
-                <Download size={15} color={exportingFmt === fmt ? tint : colors.textMuted} />
+                {exportingFmt === fmt ? (
+                  <ActivityIndicator size="small" color={tint} />
+                ) : (
+                  <Download size={15} color={colors.textMuted} />
+                )}
               </Pressable>
             ))}
+
+            {Platform.OS === 'android' ? (
+              <Pressable
+                onPress={handleChangeExportFolder}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.bg,
+                  marginTop: 2,
+                }}
+              >
+                <FolderOpen size={14} color={colors.primary} />
+                <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: colors.textSecondary }} numberOfLines={1}>
+                  {savedExportFolder ? `Saving to ${savedExportFolder}` : 'Choose save folder on export'}
+                </Text>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: colors.primaryDark }}>
+                  {savedExportFolder ? 'Change' : 'Pick'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </Modal>

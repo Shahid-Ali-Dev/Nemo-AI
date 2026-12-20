@@ -85,7 +85,10 @@ export default function SubscriptionsScreen() {
       <View style={styles.header}>
         <Pressable
           style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-          onPress={() => router.back()}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            router.back();
+          }}
         >
           <ArrowLeft size={20} color={colors.heroDark} />
         </Pressable>

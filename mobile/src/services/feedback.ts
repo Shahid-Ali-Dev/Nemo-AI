@@ -167,6 +167,37 @@ function triggerHaptic(kind: FeedbackKind) {
   } catch {}
 }
 
+export type HapticKind = 'selection' | 'light' | 'medium' | 'success' | 'warning' | 'error';
+
+/** Plays a haptic pulse respecting the user's Haptics toggle in Settings (no sound). */
+export function playHaptic(kind: HapticKind = 'selection'): void {
+  if (Platform.OS === 'web') return;
+  if (!useAppPrefsStore.getState().hapticsEnabled) return;
+  try {
+    switch (kind) {
+      case 'success':
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        break;
+      case 'warning':
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        break;
+      case 'error':
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        break;
+      case 'medium':
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+        break;
+      case 'light':
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        break;
+      case 'selection':
+      default:
+        Haptics.selectionAsync().catch(() => {});
+        break;
+    }
+  } catch {}
+}
+
 /** Plays subtle sound + haptic feedback respecting the user's Settings toggles. */
 export function playFeedback(kind: FeedbackKind, forcePreview = false): void {
   const { soundEnabled, hapticsEnabled } = useAppPrefsStore.getState();

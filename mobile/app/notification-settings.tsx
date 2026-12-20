@@ -28,6 +28,7 @@ import {
 import { TimePickerControl, formatTime12h } from '../src/components/TimePickerControl';
 import { useNotificationStore } from '../src/store/notificationStore';
 import { useTheme } from '../src/theme/useTheme';
+import { playFeedback, playHaptic } from '../src/services/feedback';
 import { Radius, Shadow, Spacing } from '../src/theme/tokens';
 
 const ALL_DAYS = [
@@ -86,9 +87,10 @@ export default function NotificationSettingsScreen() {
   const handleTest = async () => {
     try {
       await scheduleDemoSpendingAlert(5);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      playFeedback('success');
       showToast('Alert scheduled! Close the app — fires in 5 seconds.');
     } catch (err: any) {
+      playFeedback('warning');
       showToast(err.message || 'Permission required for device notifications.');
     }
   };

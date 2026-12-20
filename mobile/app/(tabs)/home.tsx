@@ -225,7 +225,10 @@ export default function DashboardScreen() {
         subtitle: `${fmt(nextBillSoon.item.amount)} recurring charge coming up. Review your active subscriptions.`,
         cta: 'Review',
         tone: 'warning',
-        onPress: () => router.push('/subscriptions' as any),
+        onPress: () => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          router.push('/subscriptions' as any);
+        },
       }
     : warningBudgetCat
     ? {
@@ -422,7 +425,13 @@ export default function DashboardScreen() {
 
         {/* Error Retry Banner */}
         {error ? (
-          <Pressable style={styles.errorBanner} onPress={() => fetchDashboard()}>
+          <Pressable
+            style={styles.errorBanner}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              fetchDashboard();
+            }}
+          >
             <AlertTriangle size={16} color={colors.danger} />
             <Text style={styles.errorText}>{error} Tap to retry.</Text>
           </Pressable>
@@ -948,7 +957,10 @@ export default function DashboardScreen() {
               showEffects={nemoMood === 'happy'}
               darkSurface={isDark}
               interactive
-              onPress={() => router.push('/(tabs)/nemo')}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                router.push('/(tabs)/nemo');
+              }}
             />
             <View style={{ flex: 1, gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1182,7 +1194,10 @@ export default function DashboardScreen() {
               <Pressable
                 key={g.id}
                 style={styles.goalRow}
-                onPress={() => router.push('/(tabs)/budgets')}
+                onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push('/(tabs)/budgets');
+            }}
               >
                 <View style={styles.goalHead}>
                   <Text style={[styles.goalName, { color: colors.heroDark }]}>{g.name}</Text>

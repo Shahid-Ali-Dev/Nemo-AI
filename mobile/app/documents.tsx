@@ -35,6 +35,7 @@ import {
   getStoredToken,
 } from '../src/services/api';
 import { useTheme } from '../src/theme/useTheme';
+import { playFeedback, playHaptic } from '../src/services/feedback';
 import { useAppPrefsStore } from '../src/store/themeStore';
 import { Radius, Shadow, Spacing } from '../src/theme/tokens';
 import { formatShortDate } from '../src/utils/format';
@@ -134,7 +135,7 @@ export default function SavedDocumentsScreen() {
       if (!res.ok) throw new Error(data.detail || 'Could not upload document.');
       if (data.document) {
         setDocs((prev) => [data.document, ...prev]);
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        playFeedback('success');
         flashNotice(`Saved "${data.document.original_name}"`);
       }
     } catch (err: any) {
@@ -175,13 +176,14 @@ export default function SavedDocumentsScreen() {
   };
 
   const removeDoc = async (id: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setDeletingId(id);
     try {
       await apiRequest(`/api/documents/${id}`, { method: 'DELETE' });
       setDocs((prev) => prev.filter((d) => d.id !== id));
+      playFeedback('delete');
       flashNotice('Document removed.');
     } catch (err: any) {
+      playFeedback('warning');
       setError(err.message || 'Could not delete document.');
     } finally {
       setDeletingId(null);
@@ -195,7 +197,10 @@ export default function SavedDocumentsScreen() {
       <View style={styles.header}>
         <Pressable
           style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-          onPress={() => router.back()}
+          onPress={() => {
+            playHaptic('selection');
+            router.back();
+          }}
         >
           <ArrowLeft size={20} color={colors.heroDark} />
         </Pressable>
@@ -358,6 +363,7 @@ export default function SavedDocumentsScreen() {
                       hitSlop={8}
                       disabled={deletingId === doc.id}
                       onPress={() => {
+                        playHaptic('medium');
                         setConfirmDoc(doc);
                         setConfirmDocOpen(true);
                       }}

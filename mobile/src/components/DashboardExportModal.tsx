@@ -1,18 +1,15 @@
 // mobile/src/components/DashboardExportModal.tsx
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BarChart3,
@@ -21,12 +18,19 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   Lightbulb,
   ListChecks,
   Target,
   X,
 } from 'lucide-react-native';
 import { API_BASE_URL, apiRequest, getStoredToken } from '../services/api';
+import { playFeedback, playHaptic } from '../services/feedback';
+import {
+  getSavedExportDirectoryLabel,
+  pickExportDirectory,
+  saveExportedFile,
+} from '../services/fileExport';
 import { DashboardData } from '../store/financeStore';
 import { useTheme } from '../theme/useTheme';
 import { Radius, Shadow, Spacing } from '../theme/tokens';
@@ -58,6 +62,26 @@ export function DashboardExportModal({
   const [includeTransactions, setIncludeTransactions] = useState(true);
   const [exportingFmt, setExportingFmt] = useState<ExportFormat | null>(null);
   const [inlineError, setInlineError] = useState('');
+  const [savedFolder, setSavedFolder] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (visible && Platform.OS === 'android') {
+      getSavedExportDirectoryLabel().then(setSavedFolder).catch(() => {});
+    }
+  }, [visible]);
+
+  const handleChangeFolder = async () => {
+    playHaptic('selection');
+    try {
+      const label = await pickExportDirectory();
+      if (label) {
+        setSavedFolder(label);
+        playFeedback('success');
+      }
+    } catch {
+      playFeedback('warning');
+    }
+  };
 
   const periodLabel = formatMonthLabel(monthKey, 'long');
   const health = useMemo(
@@ -69,15 +93,21 @@ export function DashboardExportModal({
     key: 'visuals' | 'budgets' | 'recs' | 'txns',
     setter: React.Dispatch<React.SetStateAction<boolean>>
   ) => {
-    Haptics.selectionAsync().catch(() => {});
+    playHaptic('selection');
     setter((prev) => !prev);
   };
 
   const runExport = async (fmt: ExportFormat) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    playHaptic('light');
     setInlineError('');
     setExportingFmt(fmt);
     const fileName = `nemo_report_${monthKey}.${fmt}`;
+    const mimeByFmt: Record<ExportFormat, string> = {
+      pdf: 'application/pdf',
+      xls: 'application/vnd.ms-excel',
+      csv: 'text/csv',
+      json: 'application/json',
+    };
     const bodyPayload = JSON.stringify({
       month: monthKey,
       period_label: periodLabel,
@@ -113,9 +143,11 @@ export function DashboardExportModal({
         const a = document.createElement('a');
         a.href = url;
         a.download = fileName;
+        document.body.appendChild(a);
         a.click();
-        URL.revokeObjectURL(url);
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        playFeedback('success');
         onExported?.(`Exported ${periodLabel} report as .${fmt}`, 'success');
         onClose();
       } else {
@@ -127,20 +159,25 @@ export function DashboardExportModal({
           }
         );
         const safeName = res.filename || fileName;
-        const uri = `${FileSystem.cacheDirectory || ''}${safeName}`;
-        await FileSystem.writeAsStringAsync(uri, res.base64, {
-          encoding: FileSystem.EncodingType.Base64,
+        const saved = await saveExportedFile({
+          fileName: safeName,
+          mimeType: res.mime_type || mimeByFmt[fmt],
+          data: res.base64,
+          encoding: 'base64',
         });
+        if (saved.status === 'cancelled') {
+          return;
+        }
+        if (Platform.OS === 'android' && saved.location) {
+          setSavedFolder(saved.location);
+        }
+        playFeedback('success');
         onClose();
-        await Share.share({
-          title: safeName,
-          url: uri,
-        }).catch(() => {});
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        onExported?.(`Prepared ${safeName}`, 'success');
+        const where = saved.location ? ` to ${saved.location}` : '';
+        onExported?.(`Saved ${safeName}${where}`, 'success');
       }
     } catch (err: any) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      playFeedback('warning');
       const msg = err?.message || `Could not export .${fmt} report.`;
       setInlineError(msg);
       onExported?.(msg, 'error');
@@ -231,7 +268,7 @@ export function DashboardExportModal({
             </View>
             <Pressable
               onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
+                playHaptic('selection');
                 onClose();
               }}
               hitSlop={10}
@@ -345,6 +382,21 @@ export function DashboardExportModal({
                 );
               })}
             </View>
+
+            {Platform.OS === 'android' ? (
+              <Pressable
+                onPress={handleChangeFolder}
+                style={[styles.folderRow, { backgroundColor: colors.bg, borderColor: colors.border }]}
+              >
+                <FolderOpen size={14} color={colors.primary} />
+                <Text style={[styles.folderText, { color: colors.textSecondary }]} numberOfLines={1}>
+                  {savedFolder ? `Saving to ${savedFolder}` : 'Choose save folder on export'}
+                </Text>
+                <Text style={[styles.folderAction, { color: colors.primaryDark }]}>
+                  {savedFolder ? 'Change' : 'Pick'}
+                </Text>
+              </Pressable>
+            ) : null}
           </ScrollView>
         </View>
       </View>
@@ -431,4 +483,16 @@ const styles = StyleSheet.create({
   },
   optionTitle: { fontSize: 14, fontWeight: '800' },
   optionSub: { fontSize: 11.5, lineHeight: 16 },
+  folderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 2,
+  },
+  folderText: { flex: 1, fontSize: 12, fontWeight: '600' },
+  folderAction: { fontSize: 12, fontWeight: '800' },
 });
