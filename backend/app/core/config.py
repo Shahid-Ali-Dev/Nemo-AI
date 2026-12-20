@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     JWT_EXPIRE_DAYS: int = 30
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
-    GROQ_FALLBACK_MODELS: str = "llama-3.3-70b-versatile,llama-3.1-8b-instant"
+    GROQ_FALLBACK_MODELS: str = "openai/gpt-oss-20b,qwen/qwen3.8-27b"
     GEMINI_API_KEY: str = ""
     GEMINI_MODELS: str = (
         "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash,"

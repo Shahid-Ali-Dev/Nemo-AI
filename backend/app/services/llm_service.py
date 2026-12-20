@@ -1,8 +1,10 @@
 # backend/app/services/llm_service.py
+import asyncio
 import json
-from app.services.ai_fallback import groq_chat_with_fallback
+from google.genai import types
+from app.services.ai_fallback import gemini_generate_with_fallback, groq_chat_with_fallback
 
-MODEL_NAME = "llama-3.3-70b-versatile"
+MODEL_NAME = "openai/gpt-oss-20b"
 
 STEP_SCHEMAS = {
     0: {
@@ -73,7 +75,7 @@ Target JSON schema for `extracted`: {json.dumps(spec['fields'])}
 Rules:
 1. Extract ONLY what the user actually said. Never invent numbers. Omit or keep null for unmentioned fields.
 2. Convert shorthand amounts accurately (e.g., "65k" -> 65000, "1.5 lakh" -> 150000, "two thousand" -> 2000).
-3. Keep `nemo_reply` under 26 words, friendly and natural for voice playback.
+3. Keep `nemo_reply` under 26 words, friendly and natural for voice playback. Never guess a currency symbol (`$`/`₹`) if the user did not mention one — say the plain number (e.g., "65k").
 4. Set `step_complete` to true if the core fields for this step are filled (combining current_draft + newly extracted).
 5. Choose `mood` from ['idle', 'happy', 'concerned']. Use 'concerned' only if debt/spending sounds stressful; otherwise 'happy'.
 
@@ -87,17 +89,29 @@ Return STRICT JSON:
 
     user_prompt = f"Current saved draft: {json.dumps(current_draft)}\nUser said: \"{transcript}\""
 
-    completion, _used_model = await groq_chat_with_fallback(
-        primary_model=MODEL_NAME,
-        temperature=0.2,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-
-    raw = completion.choices[0].message.content or "{}"
+    try:
+        completion, _used_model = await groq_chat_with_fallback(
+            primary_model=MODEL_NAME,
+            temperature=0.2,
+            reasoning_effort="low",
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        raw = completion.choices[0].message.content or "{}"
+    except Exception:
+        # Emergency JSON fallback via Gemini so voice onboarding never fails mid-flow
+        resp, _gm = await asyncio.to_thread(
+            gemini_generate_with_fallback,
+            [f"{system_prompt}\n\n{user_prompt}"],
+            types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.2,
+            ),
+        )
+        raw = resp.text or "{}"
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:

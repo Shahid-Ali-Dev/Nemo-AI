@@ -50,6 +50,7 @@ async def onboarding_voice_step(
     current_draft: str = Form("{}"),
     transcript_override: str | None = Form(None),
     voice: str | None = Form(None),
+    skip_tts: bool = Form(False),
     audio: UploadFile | None = File(None),
 ):
     transcript = (transcript_override or "").strip()
@@ -69,7 +70,11 @@ async def onboarding_voice_step(
 
     selected_voice = voice if voice in ALLOWED_VOICES else DEFAULT_VOICE
     ai_result = await extract_onboarding_step(step_index, transcript, draft_dict)
-    audio_b64 = await synthesize_speech_base64(ai_result["nemo_reply"], voice=selected_voice)
+    audio_b64 = (
+        None
+        if skip_tts
+        else await synthesize_speech_base64(ai_result["nemo_reply"], voice=selected_voice)
+    )
 
     return {
         "transcript": transcript,

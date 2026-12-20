@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BarChart3,
   Check,
@@ -50,6 +51,7 @@ export function DashboardExportModal({
   onExported,
 }: Props) {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const [includeVisuals, setIncludeVisuals] = useState(true);
   const [includeBudgetsGoals, setIncludeBudgetsGoals] = useState(true);
   const [includeRecommendations, setIncludeRecommendations] = useState(true);
@@ -72,6 +74,7 @@ export function DashboardExportModal({
   };
 
   const runExport = async (fmt: ExportFormat) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setInlineError('');
     setExportingFmt(fmt);
     const fileName = `nemo_report_${monthKey}.${fmt}`;
@@ -137,6 +140,7 @@ export function DashboardExportModal({
         onExported?.(`Prepared ${safeName}`, 'success');
       }
     } catch (err: any) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       const msg = err?.message || `Could not export .${fmt} report.`;
       setInlineError(msg);
       onExported?.(msg, 'error');
@@ -208,7 +212,11 @@ export function DashboardExportModal({
         <View
           style={[
             styles.sheet,
-            { backgroundColor: colors.surface, borderColor: colors.border },
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              paddingBottom: Math.max(insets.bottom, 16) + 12,
+            },
           ]}
         >
           <View style={styles.handle} />
@@ -222,7 +230,10 @@ export function DashboardExportModal({
               </Text>
             </View>
             <Pressable
-              onPress={onClose}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                onClose();
+              }}
               hitSlop={10}
               style={[styles.closeBtn, { backgroundColor: colors.surfaceMuted }]}
             >

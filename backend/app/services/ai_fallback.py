@@ -31,11 +31,11 @@ def get_gemini_models() -> list[str]:
 
 def get_groq_models(primary: str | None = None) -> list[str]:
     ordered: list[str] = []
-    for m in [primary or settings.GROQ_MODEL, *(settings.GROQ_FALLBACK_MODELS or "").split(",")]:
-        name = m.strip()
+    for m in [primary, settings.GROQ_MODEL, *(settings.GROQ_FALLBACK_MODELS or "").split(",")]:
+        name = (m or "").strip()
         if name and name not in ordered:
             ordered.append(name)
-    return ordered or ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    return ordered or ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 
 
 def _is_retryable_model_error(exc: Exception) -> bool:
@@ -129,10 +129,14 @@ async def groq_chat_with_fallback(
 
     for idx, model_name in enumerate(models):
         try:
+            call_kwargs = dict(kwargs)
+            # Only pass reasoning_effort to GPT-OSS models (avoids 400 on Qwen fallback)
+            if "reasoning_effort" in call_kwargs and not model_name.startswith("openai/gpt-oss"):
+                call_kwargs.pop("reasoning_effort", None)
             resp = await groq_client.chat.completions.create(
                 model=model_name,
                 messages=messages,
-                **kwargs,
+                **call_kwargs,
             )
             if idx > 0:
                 logger.info("Groq fallback succeeded with model=%s", model_name)

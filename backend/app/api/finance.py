@@ -26,15 +26,15 @@ _FX_TTL_SECS = 3600.0
 ALLOWED_FX_CODES = ("INR", "USD", "EUR", "GBP")
 _FALLBACK_USD_RATES = {
     "USD": 1.0,
-    "INR": 84.5,
-    "EUR": 0.92,
-    "GBP": 0.79,
-    "CAD": 1.39,
-    "AUD": 1.54,
-    "SGD": 1.34,
-    "AED": 3.67,
-    "JPY": 154.0,
-    "CHF": 0.88,
+    "INR": 92.31,
+    "EUR": 0.9342,
+    "GBP": 0.7815,
+    "CAD": 1.4437,
+    "AUD": 1.546,
+    "SGD": 1.3017,
+    "AED": 3.6725,
+    "JPY": 161.5,
+    "CHF": 0.8682,
 }
 
 ALLOWED_TXN_CATEGORIES = [
@@ -916,35 +916,63 @@ async def get_fx_rates(
         return cached[1]
 
     targets = ",".join(requested_targets)
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            res = await client.get(f"https://api.frankfurter.app/latest?from={base_code}&to={targets}")
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        # Primary: Frankfurter v1 API (frankfurter.app 301-redirects here)
+        try:
+            res = await client.get(f"https://api.frankfurter.dev/v1/latest?from={base_code}&to={targets}")
             res.raise_for_status()
             data = res.json()
-        rates_map = {base_code: 1.0, **(data.get("rates") or {})}
-        payload = {
+            raw_rates = data.get("rates") or {}
+            # Only return immediately if all requested targets are covered (e.g., AED isn't on Frankfurter)
+            if all(t in raw_rates for t in requested_targets):
+                payload = {
+                    "base": base_code,
+                    "date": data.get("date") or date.today().isoformat(),
+                    "rates": {base_code: 1.0, **raw_rates},
+                    "source": "frankfurter",
+                }
+                _FX_CACHE[cache_key] = (now, payload)
+                return payload
+        except Exception:
+            pass
+
+        # Secondary live source: ExchangeRate-API open endpoint (covers AED and 160+ currencies)
+        try:
+            res2 = await client.get(f"https://open.er-api.com/v6/latest/{base_code}")
+            res2.raise_for_status()
+            data2 = res2.json()
+            all_rates = data2.get("rates") or {}
+            if all_rates:
+                rates_map = {base_code: 1.0}
+                for t in requested_targets:
+                    if t in all_rates:
+                        rates_map[t] = round(float(all_rates[t]), 4)
+                if len(rates_map) > 1:
+                    payload = {
+                        "base": base_code,
+                        "date": date.today().isoformat(),
+                        "rates": rates_map,
+                        "source": "frankfurter",
+                    }
+                    _FX_CACHE[cache_key] = (now, payload)
+                    return payload
+        except Exception:
+            pass
+
+    # Graceful static fallback (refreshed Dec 2026) so UI stays responsive offline
+    b_rate = _FALLBACK_USD_RATES.get(base_code)
+    if b_rate:
+        rates_out = {base_code: 1.0}
+        for k in set(requested_targets) | set(ALLOWED_FX_CODES):
+            if k in _FALLBACK_USD_RATES and k != base_code:
+                rates_out[k] = round(_FALLBACK_USD_RATES[k] / b_rate, 4)
+        return {
             "base": base_code,
-            "date": data.get("date") or date.today().isoformat(),
-            "rates": rates_map,
-            "source": "frankfurter",
+            "date": date.today().isoformat(),
+            "rates": rates_out,
+            "source": "fallback",
         }
-        _FX_CACHE[cache_key] = (now, payload)
-        return payload
-    except Exception:
-        # Graceful static fallback so UI stays responsive offline
-        b_rate = _FALLBACK_USD_RATES.get(base_code)
-        if b_rate:
-            rates_out = {base_code: 1.0}
-            for k in set(requested_targets) | set(ALLOWED_FX_CODES):
-                if k in _FALLBACK_USD_RATES and k != base_code:
-                    rates_out[k] = round(_FALLBACK_USD_RATES[k] / b_rate, 4)
-            return {
-                "base": base_code,
-                "date": date.today().isoformat(),
-                "rates": rates_out,
-                "source": "fallback",
-            }
-        raise HTTPException(
-            status_code=503,
-            detail=f"Live exchange rate unavailable for {base_code}. Please enter a custom rate.",
-        )
+    raise HTTPException(
+        status_code=503,
+        detail=f"Live exchange rate unavailable for {base_code}. Please enter a custom rate.",
+    )

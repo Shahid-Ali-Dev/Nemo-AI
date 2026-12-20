@@ -1,5 +1,5 @@
 // mobile/app/(onboarding)/index.tsx
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   RecordingPresets,
@@ -146,6 +146,7 @@ export default function OnboardingFlowScreen() {
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recording, setRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
   const [processing, setProcessing] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [mood, setMood] = useState<NemoMood>('idle');
@@ -160,17 +161,107 @@ export default function OnboardingFlowScreen() {
     value: string;
   } | null>(null);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordStartMsRef = useRef<number>(0);
   const spokenStepRef = useRef<number | null>(null);
   const hydratedProfileRef = useRef(false);
+  const isFocusedRef = useRef(true);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const voiceStepAbortRef = useRef<AbortController | null>(null);
+  const ttsReqSeqRef = useRef(0);
 
-  useEffect(() => {
-    return () => {
+  const stopRecordTimer = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    setRecordSecs(0);
+  }, []);
+
+  const cancelAllVoiceActivity = useCallback(
+    (opts?: { stopRecorder?: boolean }) => {
       if (autoAdvanceTimerRef.current) {
         clearTimeout(autoAdvanceTimerRef.current);
         autoAdvanceTimerRef.current = null;
       }
+      if (ttsAbortRef.current) {
+        ttsAbortRef.current.abort();
+        ttsAbortRef.current = null;
+      }
+      if (voiceStepAbortRef.current) {
+        voiceStepAbortRef.current.abort();
+        voiceStepAbortRef.current = null;
+      }
+      ttsReqSeqRef.current += 1;
+      stopNemoSpeech();
+      if (opts?.stopRecorder) {
+        stopRecordTimer();
+        setRecording(false);
+        try {
+          if (audioRecorder.isRecording) {
+            audioRecorder.stop().catch(() => {});
+          }
+        } catch {}
+      }
+    },
+    [audioRecorder, stopRecordTimer]
+  );
+
+  // Stop & cancel ALL pending audio / fetches whenever the user navigates away (fixes ghost audio on Dashboard)
+  useFocusEffect(
+    useCallback(() => {
+      isFocusedRef.current = true;
+      return () => {
+        isFocusedRef.current = false;
+        cancelAllVoiceActivity({ stopRecorder: true });
+      };
+    }, [cancelAllVoiceActivity])
+  );
+
+  useEffect(() => {
+    return () => {
+      isFocusedRef.current = false;
+      cancelAllVoiceActivity({ stopRecorder: true });
     };
-  }, []);
+  }, [cancelAllVoiceActivity]);
+
+  const speakAsync = useCallback(
+    (text: string, onDone?: () => void) => {
+      if (!isFocusedRef.current || voiceMuted || mode !== 'voice' || !text.trim()) {
+        onDone?.();
+        return;
+      }
+      if (ttsAbortRef.current) {
+        ttsAbortRef.current.abort();
+        ttsAbortRef.current = null;
+      }
+      const reqId = ++ttsReqSeqRef.current;
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+
+      fetch(`${API_BASE_URL}/api/voice/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, voice: nemoVoice }),
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : { audio_base64: null }))
+        .then((res) => {
+          if (!isFocusedRef.current || reqId !== ttsReqSeqRef.current || useOnboardingStore.getState().voiceMuted) {
+            return;
+          }
+          playNemoAudio(res?.audio_base64 ?? null, text, onDone);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError') return;
+          if (!isFocusedRef.current || reqId !== ttsReqSeqRef.current || useOnboardingStore.getState().voiceMuted) {
+            return;
+          }
+          playNemoAudio(null, text, onDone);
+        });
+    },
+    [mode, nemoVoice, voiceMuted]
+  );
 
   // Hydrate saved profile when returning from Settings
   useEffect(() => {
@@ -212,61 +303,96 @@ export default function OnboardingFlowScreen() {
     setErrorMsg('');
     setMood('idle');
 
-    if (mode === 'voice' && !voiceMuted && spokenStepRef.current !== step) {
+    if (mode === 'voice' && !voiceMuted && isFocusedRef.current && spokenStepRef.current !== step) {
       spokenStepRef.current = step;
-      apiRequest<{ audio_base64: string | null }>('/api/voice/tts', {
-        method: 'POST',
-        body: JSON.stringify({ text: STEPS[step].prompt, voice: nemoVoice }),
-      })
-        .then((res) => playNemoAudio(res.audio_base64, STEPS[step].prompt))
-        .catch(() => playNemoAudio(null, STEPS[step].prompt));
+      speakAsync(STEPS[step].prompt);
     }
     return () => {
-      stopNemoSpeech();
+      cancelAllVoiceActivity();
     };
-  }, [step, mode, nemoVoice]);
+  }, [step, mode, nemoVoice, voiceMuted, speakAsync, cancelAllVoiceActivity]);
 
   const startRecording = async () => {
     try {
       setErrorMsg('');
-      await stopNemoSpeech();
+      cancelAllVoiceActivity();
       suppressNextAppLock(60_000);
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         setErrorMsg('Microphone permission is needed for Voice Mode. You can switch to Manual anytime.');
         return;
       }
+      if (!isFocusedRef.current) return;
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await audioRecorder.prepareToRecordAsync();
+      if (!isFocusedRef.current) return;
       audioRecorder.record();
+      recordStartMsRef.current = Date.now();
+      setRecordSecs(0);
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSecs(Math.floor((Date.now() - recordStartMsRef.current) / 1000));
+      }, 250);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       setRecording(true);
       setMood('listening');
     } catch {
-      setErrorMsg('Could not start microphone recording.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      setErrorMsg('Could not start microphone recording. Check permissions or use Manual Entry.');
     }
+  };
+
+  const cancelRecording = async () => {
+    if (!recording) return;
+    stopRecordTimer();
+    setRecording(false);
+    setMood('idle');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    try {
+      await audioRecorder.stop();
+    } catch {}
   };
 
   const stopAndProcessRecording = async () => {
     if (!recording) return;
+    const elapsedMs = Date.now() - recordStartMsRef.current;
+    stopRecordTimer();
+    setRecording(false);
+
+    if (elapsedMs < 650) {
+      try {
+        await audioRecorder.stop();
+      } catch {}
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setMood('idle');
+      setErrorMsg('Hold and speak a little longer so Nemo can catch your answer.');
+      return;
+    }
+
     setProcessing(true);
     setMood('thinking');
+    setErrorMsg('');
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
       await audioRecorder.stop();
       const uri = audioRecorder.uri;
-      setRecording(false);
-      if (!uri) throw new Error('Audio file missing.');
+      if (!uri) throw new Error('Audio recording was empty. Please try again.');
+      if (!isFocusedRef.current) return;
 
       const form = new FormData();
       form.append('step_index', String(step));
       form.append('current_draft', JSON.stringify(draft));
       form.append('voice', nemoVoice);
+      // Fast path: return transcript + extracted profile immediately; stream TTS right after
+      form.append('skip_tts', 'true');
       await appendFileToFormData(form, 'audio', { uri, name: 'onboarding.m4a', type: 'audio/m4a' });
 
+      if (voiceStepAbortRef.current) voiceStepAbortRef.current.abort();
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 35000);
+      voiceStepAbortRef.current = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
         response = await fetch(`${API_BASE_URL}/api/onboarding/voice-step`, {
@@ -277,27 +403,40 @@ export default function OnboardingFlowScreen() {
       } finally {
         clearTimeout(timeoutId);
       }
+      if (!isFocusedRef.current) return;
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.detail || 'Voice processing failed.');
 
-      setLastTranscript(data.transcript);
+      const transcriptText = (data.transcript || '').trim();
+      if (!transcriptText) {
+        throw new Error("I didn't catch clear speech. Try speaking a bit closer to the mic.");
+      }
+
+      setLastTranscript(transcriptText);
       mergeVoiceExtraction(data.extracted);
       setNemoSpeech(data.nemo_reply);
       setMood(data.mood || 'happy');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-      if (!voiceMuted) {
-        await playNemoAudio(data.audio_base64, data.nemo_reply);
-      }
-
-      if (autoAdvance && data.step_complete) {
+      const scheduleAdvance = () => {
+        if (!autoAdvance || !data.step_complete || !isFocusedRef.current) return;
         if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current);
         autoAdvanceTimerRef.current = setTimeout(() => {
           autoAdvanceTimerRef.current = null;
+          if (!isFocusedRef.current) return;
           if (step < STEPS.length - 1) setStep(step + 1);
           else router.push('/(onboarding)/statement');
-        }, 1900);
+        }, voiceMuted ? 900 : 420);
+      };
+
+      if (!voiceMuted) {
+        speakAsync(data.nemo_reply, scheduleAdvance);
+      } else {
+        scheduleAdvance();
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' && !isFocusedRef.current) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       setMood('concerned');
       if (err?.name === 'AbortError') {
         setErrorMsg('Voice processing timed out. Please try again or switch to Manual.');
@@ -305,7 +444,8 @@ export default function OnboardingFlowScreen() {
         setErrorMsg(err.message || 'Could not process voice. Try again or switch to Manual.');
       }
     } finally {
-      setProcessing(false);
+      if (voiceStepAbortRef.current) voiceStepAbortRef.current = null;
+      if (isFocusedRef.current) setProcessing(false);
     }
   };
 
@@ -318,7 +458,7 @@ export default function OnboardingFlowScreen() {
   };
 
   const completeOnboarding = async () => {
-    stopNemoSpeech();
+    cancelAllVoiceActivity({ stopRecorder: true });
     if (finishing) return;
     if (user) {
       setFinishing(true);
@@ -340,14 +480,15 @@ export default function OnboardingFlowScreen() {
   };
 
   const handleNext = () => {
-    stopNemoSpeech();
+    cancelAllVoiceActivity({ stopRecorder: true });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (step < STEPS.length - 1) setStep(step + 1);
     else completeOnboarding();
   };
 
   const handleBack = () => {
-    stopNemoSpeech();
+    cancelAllVoiceActivity({ stopRecorder: true });
+    Haptics.selectionAsync().catch(() => {});
     if (step > 0) setStep(step - 1);
     else router.back();
   };
@@ -439,6 +580,7 @@ export default function OnboardingFlowScreen() {
                 key={c.key}
                 style={[styles.capturedChip, { backgroundColor: colors.primarySoft }]}
                 onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
                   if (c.editable) {
                     setEditingChip({ key: c.key, label: c.label.split(':')[0], numeric: c.numeric, value: c.rawVal });
                   } else {
@@ -494,7 +636,8 @@ export default function OnboardingFlowScreen() {
           <Pressable
             style={[styles.fastTrackCard, { backgroundColor: colors.bannerTealBg, borderColor: colors.bannerTealBorder }]}
             onPress={() => {
-              stopNemoSpeech();
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              cancelAllVoiceActivity({ stopRecorder: true });
               router.push('/(onboarding)/statement');
             }}
           >
@@ -765,8 +908,15 @@ export default function OnboardingFlowScreen() {
           />
         </View>
         <Pressable
-          onPress={toggleMute}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            if (!voiceMuted) {
+              cancelAllVoiceActivity();
+            }
+            toggleMute();
+          }}
           style={[styles.iconBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          accessibilityLabel={voiceMuted ? 'Unmute Nemo voice' : 'Mute Nemo voice'}
         >
           {voiceMuted ? (
             <VolumeX size={20} color={colors.textMuted} />
@@ -790,7 +940,7 @@ export default function OnboardingFlowScreen() {
             <Pressable
               key={s.title}
               onPress={() => {
-                stopNemoSpeech();
+                cancelAllVoiceActivity({ stopRecorder: true });
                 Haptics.selectionAsync().catch(() => {});
                 setStep(idx);
               }}
@@ -820,7 +970,10 @@ export default function OnboardingFlowScreen() {
       <View style={[styles.modeSwitchWrap, { backgroundColor: colors.surfaceMuted }]}>
         <Pressable
           style={[styles.modePill, mode === 'voice' && { backgroundColor: colors.primary }]}
-          onPress={() => setMode('voice')}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setMode('voice');
+          }}
         >
           <Mic size={15} color={mode === 'voice' ? colors.onPrimary : colors.textSecondary} />
           <Text style={[styles.modeText, { color: mode === 'voice' ? colors.onPrimary : colors.textSecondary }]}>
@@ -830,7 +983,8 @@ export default function OnboardingFlowScreen() {
         <Pressable
           style={[styles.modePill, mode === 'manual' && { backgroundColor: colors.primary }]}
           onPress={() => {
-            stopNemoSpeech();
+            Haptics.selectionAsync().catch(() => {});
+            cancelAllVoiceActivity({ stopRecorder: true });
             setMode('manual');
           }}
         >
@@ -884,28 +1038,51 @@ export default function OnboardingFlowScreen() {
                 </Text>
               ) : null}
 
-              <Pressable
-                style={[
-                  styles.micOrb,
-                  { backgroundColor: recording ? colors.accent : colors.primary },
-                  processing && { opacity: 0.7 },
-                ]}
-                disabled={processing}
-                onPress={recording ? stopAndProcessRecording : startRecording}
-              >
-                {processing ? (
-                  <ActivityIndicator color={colors.onPrimary} size="large" />
-                ) : recording ? (
-                  <Square color="#FFF" size={26} fill="#FFF" />
-                ) : (
-                  <Mic color={colors.onPrimary} size={30} />
-                )}
-              </Pressable>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18, marginTop: 12 }}>
+                {recording ? (
+                  <Pressable
+                    onPress={cancelRecording}
+                    hitSlop={10}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: colors.surfaceMuted,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    }}
+                    accessibilityLabel="Cancel recording"
+                  >
+                    <X size={20} color={colors.textSecondary} />
+                  </Pressable>
+                ) : null}
+
+                <Pressable
+                  style={[
+                    styles.micOrb,
+                    { backgroundColor: recording ? colors.accent : colors.primary, marginTop: 0 },
+                    processing && { opacity: 0.7 },
+                  ]}
+                  disabled={processing}
+                  onPress={recording ? stopAndProcessRecording : startRecording}
+                  accessibilityLabel={recording ? 'Finish recording' : 'Start voice answer'}
+                >
+                  {processing ? (
+                    <ActivityIndicator color={colors.onPrimary} size="large" />
+                  ) : recording ? (
+                    <Square color="#FFF" size={26} fill="#FFF" />
+                  ) : (
+                    <Mic color={colors.onPrimary} size={30} />
+                  )}
+                </Pressable>
+              </View>
               <Text style={[styles.micCaption, { color: colors.textSecondary }]}>
                 {processing
                   ? 'Nemo is organizing your answer...'
                   : recording
-                  ? 'Tap to finish speaking'
+                  ? `Listening · 0:${String(recordSecs).padStart(2, '0')} · Tap square to finish`
                   : 'Tap to answer by voice'}
               </Text>
 

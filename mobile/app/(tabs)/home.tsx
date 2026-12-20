@@ -910,7 +910,10 @@ export default function DashboardScreen() {
         <View style={styles.rowCards}>
           <Pressable
             style={[styles.miniCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            onPress={() => router.push('/(tabs)/budgets')}
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push('/(tabs)/budgets');
+            }}
           >
             <View style={styles.miniHead}>
               <View style={[styles.miniIconBadge, { backgroundColor: colors.primarySoft }]}>
@@ -931,7 +934,10 @@ export default function DashboardScreen() {
 
           <Pressable
             style={[styles.miniCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            onPress={() => router.push('/(tabs)/budgets')}
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push('/(tabs)/budgets');
+            }}
           >
             <View style={styles.miniHead}>
               <View style={[styles.miniIconBadge, { backgroundColor: colors.warningSoft }]}>
@@ -1100,7 +1106,12 @@ export default function DashboardScreen() {
                 <Lightbulb size={16} color={colors.primary} />
                 <Text style={[styles.sectionTitle, { color: colors.heroDark }]}>Smart Insights</Text>
               </View>
-              <Pressable onPress={() => router.push('/(tabs)/nemo')}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  router.push('/(tabs)/nemo');
+                }}
+              >
                 <Text style={[styles.sectionLink, { color: colors.primary }]}>Ask Nemo →</Text>
               </Pressable>
             </View>
@@ -1154,7 +1165,12 @@ export default function DashboardScreen() {
                   </Text>
                 </View>
               </View>
-              <Pressable onPress={() => router.push('/subscriptions' as any)}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  router.push('/subscriptions' as any);
+                }}
+              >
                 <Text style={[styles.sectionLink, { color: colors.primary }]}>View all →</Text>
               </Pressable>
             </View>
@@ -1195,7 +1211,12 @@ export default function DashboardScreen() {
           <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: colors.heroDark }]}>Savings Goals</Text>
-              <Pressable onPress={() => router.push('/(tabs)/budgets')}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  router.push('/(tabs)/budgets');
+                }}
+              >
                 <Text style={[styles.sectionLink, { color: colors.primary }]}>Manage →</Text>
               </Pressable>
             </View>

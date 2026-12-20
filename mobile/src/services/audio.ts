@@ -8,6 +8,7 @@ let activePlayer: AudioPlayer | null = null;
 let activeSub: { remove: () => void } | null = null;
 let activeFileUri: string | null = null;
 let activeCancelCb: (() => void) | null = null;
+let speechSeq = 0;
 
 function cleanSpeechLine(text: string): string {
   return (text || '')
@@ -102,6 +103,7 @@ export function stripMarkdownForSpeech(text: string, maxChars = 380): string {
 }
 
 export async function stopNemoSpeech() {
+  speechSeq += 1;
   Speech.stop();
   if (activeCancelCb) {
     const cb = activeCancelCb;
@@ -135,6 +137,7 @@ export async function playNemoAudio(
   opts?: { pitch?: number; rate?: number }
 ) {
   await stopNemoSpeech();
+  const mySeq = ++speechSeq;
   activeCancelCb = onDone || null;
 
   const finish = () => {
@@ -147,7 +150,7 @@ export async function playNemoAudio(
   const cleanText = stripMarkdownForSpeech(fallbackText);
 
   if (!audioBase64) {
-    if (!cleanText) {
+    if (!cleanText || mySeq !== speechSeq) {
       finish();
       return;
     }
@@ -163,6 +166,10 @@ export async function playNemoAudio(
 
   try {
     if (Platform.OS === 'web') {
+      if (mySeq !== speechSeq) {
+        finish();
+        return;
+      }
       const player = createAudioPlayer(`data:audio/mp3;base64,${audioBase64}`);
       activePlayer = player;
       activeSub = player.addListener('playbackStatusUpdate', (status) => {
@@ -178,10 +185,19 @@ export async function playNemoAudio(
       allowsRecording: false,
       playsInSilentMode: true,
     });
+    if (mySeq !== speechSeq) {
+      finish();
+      return;
+    }
     const uri = `${FileSystem.cacheDirectory}nemo_tts_${Date.now()}.mp3`;
     await FileSystem.writeAsStringAsync(uri, audioBase64, {
       encoding: FileSystem.EncodingType.Base64,
     });
+    if (mySeq !== speechSeq) {
+      FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+      finish();
+      return;
+    }
     activeFileUri = uri;
     const player = createAudioPlayer(uri);
     activePlayer = player;
@@ -192,6 +208,10 @@ export async function playNemoAudio(
     });
     player.play();
   } catch {
+    if (mySeq !== speechSeq) {
+      finish();
+      return;
+    }
     Speech.speak(cleanText, {
       rate: 1.0,
       onDone: finish,

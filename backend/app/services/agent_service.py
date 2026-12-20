@@ -1257,7 +1257,7 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
     did_mutate_finance = False
     assistant_msg = None
     # Use a fast, tool-capable model in live voice mode (8B instant leaks raw text tool calls).
-    voice_primary_model = "llama-3.3-70b-versatile" if fast_voice else None
+    voice_primary_model = "openai/gpt-oss-20b" if fast_voice else None
     max_out = 260 if fast_voice else 1024
 
     try:

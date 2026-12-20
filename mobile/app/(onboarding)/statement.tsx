@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
 import {
@@ -115,6 +115,7 @@ interface StatementResult {
 
 export default function BankStatementScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const { user, setPendingOnboarding, setUser } = useAuthStore();
   const { draft, patchDraft, patchExpenses, setStatementTransactions, syncToBackend } =
@@ -441,6 +442,7 @@ export default function BankStatementScreen() {
   };
 
   const pickPdf = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setError('');
     suppressNextAppLock(90_000);
     const picked = await DocumentPicker.getDocumentAsync({
@@ -462,6 +464,7 @@ export default function BankStatementScreen() {
 
   const analyzePdf = async () => {
     if (!selectedFile) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setError('');
     setLoading(true);
     setParseStage(1);
@@ -1289,7 +1292,7 @@ export default function BankStatementScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={[styles.modalSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.modalSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.modalHead}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <ArrowRightLeft size={20} color={colors.warning} />
@@ -1445,7 +1448,7 @@ export default function BankStatementScreen() {
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          <View style={[styles.modalSheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.modalSheet, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={styles.modalHead}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <ShieldCheck size={20} color={colors.primary} />
