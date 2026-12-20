@@ -1,8 +1,8 @@
 // mobile/src/services/fileExport.ts
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 const SAF_DIR_STORAGE_KEY = 'nemo_export_saf_dir_v1';
 
@@ -64,11 +64,64 @@ export function formatSafFolderLabel(uri: string | null | undefined): string {
   }
 }
 
+/**
+ * Android 11+ returns the virtual Downloads provider tree URI when a user picks
+ * the top-level "Downloads" folder. That root URI is frequently non-writable via SAF.
+ */
+function isRestrictedDownloadsTreeUri(uri: string | null | undefined): boolean {
+  if (!uri) return false;
+  try {
+    const decoded = decodeURIComponent(uri).toLowerCase();
+    return (
+      decoded.includes('com.android.providers.downloads.documents/tree/downloads') &&
+      !decoded.includes('/tree/raw:')
+    );
+  } catch {
+    return uri.toLowerCase().includes('com.android.providers.downloads.documents/tree/downloads');
+  }
+}
+
+function getDefaultAndroidInitialUri(): string {
+  // Prefer Documents over Download so Android opens a real writable externalstorage tree
+  return LegacyFileSystem.StorageAccessFramework.getUriForDirectoryInRoot('Documents');
+}
+
+function isUnwritableSafError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes("isn't writable") ||
+    msg.includes('not writable') ||
+    msg.includes('cannot create file') ||
+    msg.includes('permission') ||
+    msg.includes('file could not be created') ||
+    msg.includes('downloads.documents')
+  );
+}
+
+function promptPickAnotherFolder(title: string, message: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert(
+      title,
+      message,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Choose Folder', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    );
+  });
+}
+
 export async function getSavedExportDirectoryLabel(): Promise<string | null> {
   if (Platform.OS !== 'android') return null;
   try {
     const uri = await AsyncStorage.getItem(SAF_DIR_STORAGE_KEY);
-    return uri ? formatSafFolderLabel(uri) : null;
+    if (!uri) return null;
+    if (isRestrictedDownloadsTreeUri(uri)) {
+      await AsyncStorage.removeItem(SAF_DIR_STORAGE_KEY).catch(() => {});
+      return null;
+    }
+    return formatSafFolderLabel(uri);
   } catch {
     return null;
   }
@@ -87,13 +140,26 @@ export async function clearSavedExportDirectory(): Promise<void> {
  */
 export async function pickExportDirectory(): Promise<string | null> {
   if (Platform.OS !== 'android') return null;
-  const initialUri = LegacyFileSystem.StorageAccessFramework.getUriForDirectoryInRoot('Download');
-  const perms = await LegacyFileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync(initialUri);
-  if (!perms.granted || !perms.directoryUri) {
-    return null;
+  const initialUri = getDefaultAndroidInitialUri();
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const perms = await LegacyFileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync(initialUri);
+    if (!perms.granted || !perms.directoryUri) {
+      return null;
+    }
+    if (isRestrictedDownloadsTreeUri(perms.directoryUri)) {
+      const retry = await promptPickAnotherFolder(
+        'Choose a Different Folder',
+        "Android doesn't allow apps to save directly into the top-level Downloads folder. Please select Documents or a subfolder (for example, create a Nemo folder inside Downloads)."
+      );
+      if (!retry) return null;
+      continue;
+    }
+    await AsyncStorage.setItem(SAF_DIR_STORAGE_KEY, perms.directoryUri).catch(() => {});
+    return formatSafFolderLabel(perms.directoryUri);
   }
-  await AsyncStorage.setItem(SAF_DIR_STORAGE_KEY, perms.directoryUri).catch(() => {});
-  return formatSafFolderLabel(perms.directoryUri);
+
+  return null;
 }
 
 async function writeToSafDirectory(
@@ -105,11 +171,31 @@ async function writeToSafDirectory(
 ): Promise<string> {
   const { baseName } = splitFileName(fileName);
   const safeMime = cleanMime(mimeType);
-  const targetUri = await LegacyFileSystem.StorageAccessFramework.createFileAsync(
-    directoryUri,
-    baseName,
-    safeMime
-  );
+
+  // Try legacy SAF first; if legacy rejects with a false-negative canWrite() check,
+  // fall back to Expo 58's modern Directory/File API which delegates directly to Android.
+  let targetUri: string;
+  try {
+    targetUri = await LegacyFileSystem.StorageAccessFramework.createFileAsync(
+      directoryUri,
+      baseName,
+      safeMime
+    );
+  } catch (legacyErr) {
+    if (!isUnwritableSafError(legacyErr)) {
+      throw legacyErr;
+    }
+    const dir = new Directory(directoryUri);
+    const createdFile = dir.createFile(baseName, safeMime);
+    try {
+      await createdFile.write(data, { encoding });
+      return createdFile.uri;
+    } catch (writeErr) {
+      await LegacyFileSystem.deleteAsync(createdFile.uri, { idempotent: true }).catch(() => {});
+      throw writeErr;
+    }
+  }
+
   try {
     await LegacyFileSystem.writeAsStringAsync(targetUri, data, {
       encoding:
@@ -156,6 +242,12 @@ export async function saveExportedFile(options: SaveExportFileOptions): Promise<
       ? null
       : await AsyncStorage.getItem(SAF_DIR_STORAGE_KEY).catch(() => null);
 
+    // Discard any previously saved restricted virtual Downloads root URI
+    if (dirUri && isRestrictedDownloadsTreeUri(dirUri)) {
+      await AsyncStorage.removeItem(SAF_DIR_STORAGE_KEY).catch(() => {});
+      dirUri = null;
+    }
+
     // Try previously granted directory first for one-tap saving
     if (dirUri) {
       try {
@@ -172,21 +264,43 @@ export async function saveExportedFile(options: SaveExportFileOptions): Promise<
       }
     }
 
-    const initialUri = LegacyFileSystem.StorageAccessFramework.getUriForDirectoryInRoot('Download');
-    const perms = await LegacyFileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync(initialUri);
-    if (!perms.granted || !perms.directoryUri) {
-      return { status: 'cancelled', fileName };
+    const initialUri = getDefaultAndroidInitialUri();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const perms = await LegacyFileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync(initialUri);
+      if (!perms.granted || !perms.directoryUri) {
+        return { status: 'cancelled', fileName };
+      }
+
+      dirUri = perms.directoryUri;
+      try {
+        await writeToSafDirectory(dirUri, fileName, mimeType, data, encoding);
+        if (!isRestrictedDownloadsTreeUri(dirUri)) {
+          await AsyncStorage.setItem(SAF_DIR_STORAGE_KEY, dirUri).catch(() => {});
+        }
+        return {
+          status: 'saved',
+          fileName,
+          location: formatSafFolderLabel(dirUri),
+        };
+      } catch (err) {
+        await AsyncStorage.removeItem(SAF_DIR_STORAGE_KEY).catch(() => {});
+        if (isRestrictedDownloadsTreeUri(dirUri) || isUnwritableSafError(err)) {
+          const retry = await promptPickAnotherFolder(
+            'Choose a Different Folder',
+            "Android doesn't allow saving directly to that folder (like the top-level Downloads folder). Please pick Documents or a subfolder (e.g. Downloads/Nemo)."
+          );
+          if (!retry) {
+            return { status: 'cancelled', fileName };
+          }
+          continue;
+        }
+        throw err;
+      }
     }
 
-    dirUri = perms.directoryUri;
-    await writeToSafDirectory(dirUri, fileName, mimeType, data, encoding);
-    await AsyncStorage.setItem(SAF_DIR_STORAGE_KEY, dirUri).catch(() => {});
-
-    return {
-      status: 'saved',
-      fileName,
-      location: formatSafFolderLabel(dirUri),
-    };
+    throw new Error(
+      "Could not save to the selected folder. Please choose Documents or create a subfolder inside Downloads."
+    );
   }
 
   // iOS: persist inside app Documents directory and present native Quick Look preview
