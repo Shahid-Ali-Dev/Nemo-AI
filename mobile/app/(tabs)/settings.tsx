@@ -1,7 +1,10 @@
 // mobile/app/(tabs)/settings.tsx
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,14 +18,18 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
   Bell,
+  CheckCircle2,
   ChevronRight,
   Clock,
   Coins,
+  Eye,
   EyeOff,
   FileText,
   Info,
+  KeyRound,
   Lock,
   LogOut,
+  MailCheck,
   Mic,
   Moon,
   Pencil,
@@ -30,14 +37,17 @@ import {
   Shield,
   Sliders,
   Smartphone,
+  Square,
   Sun,
   Trash2,
   Volume2,
   X,
 } from 'lucide-react-native';
 import { apiRequest } from '../../src/services/api';
+import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { getStoredAppPin, setStoredAppPin } from '../../src/components/AppLockGate';
 import { GoogleAuthButton } from '../../src/components/GoogleAuthButton';
+import { OtpCodeInput } from '../../src/components/OtpCodeInput';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
@@ -53,6 +63,25 @@ import {
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
 import { formatCurrency } from '../../src/utils/format';
+
+const VOICE_PREVIEW_LINES: Record<NemoVoiceId, { text: string; pitch: number }> = {
+  'en-US-AnaNeural': {
+    text: "Hey there! I'm Nemo, ready to cheer you on with your savings!",
+    pitch: 1.24,
+  },
+  'en-GB-MaisieNeural': {
+    text: "Hello! Let's take a quick peek at this month's budget together.",
+    pitch: 1.15,
+  },
+  'en-US-AvaNeural': {
+    text: "Hi, I'm Nemo. Let's keep your spending calm, clear, and on track.",
+    pitch: 1.02,
+  },
+  'en-IN-NeerjaExpressiveNeural': {
+    text: "Namaste! Ready to plan your monthly budget and track your expenses?",
+    pitch: 1.02,
+  },
+};
 
 interface ProfileSummary {
   age_range?: string;
@@ -86,7 +115,7 @@ export default function SettingsScreen() {
     setHapticsEnabled,
   } = useAppPrefsStore();
 
-  const { user, setUser, logout } = useAuthStore();
+  const { user, setUser, setPassword, logout } = useAuthStore();
   const fetchDashboard = useFinanceStore((s) => s.fetchDashboard);
   const { prefs, customReminders, fetchPrefs } = useNotificationStore();
 
@@ -97,6 +126,8 @@ export default function SettingsScreen() {
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState<NemoVoiceId | null>(null);
+  const [previewLoadingVoice, setPreviewLoadingVoice] = useState<NemoVoiceId | null>(null);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'logout' | 'clear_chats' | 'delete_account'>('logout');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -109,6 +140,33 @@ export default function SettingsScreen() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinDraft, setPinDraft] = useState('');
   const [fxRates, setFxRates] = useState<Record<string, number> | null>(null);
+
+  // Set / Change Password modal state
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [currPw, setCurrPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState('');
+
+  // Scheduled Account Deletion modal state (fixed 30-day grace period)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<'password' | 'code'>('password');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteCode, setDeleteCode] = useState('');
+  const [deleteCodeSent, setDeleteCodeSent] = useState(false);
+  const [deleteCodeLoading, setDeleteCodeLoading] = useState(false);
+  const [deleteCooldown, setDeleteCooldown] = useState(0);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [cancellingDeletion, setCancellingDeletion] = useState(false);
+
+  useEffect(() => {
+    if (deleteCooldown <= 0) return;
+    const t = setTimeout(() => setDeleteCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [deleteCooldown]);
 
   useEffect(() => {
     getStoredAppPin().then((p) => setPinEnabled(Boolean(p))).catch(() => {});
@@ -134,6 +192,60 @@ export default function SettingsScreen() {
       setCurrency(user.currency || 'INR');
     }
   }, [user]);
+
+  const closeVoiceModal = useCallback(() => {
+    stopNemoSpeech().catch(() => {});
+    setPreviewingVoice(null);
+    setPreviewLoadingVoice(null);
+    setVoiceModalOpen(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopNemoSpeech().catch(() => {});
+    };
+  }, []);
+
+  const handlePreviewVoice = useCallback(
+    async (voiceId: NemoVoiceId) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      if (previewingVoice === voiceId) {
+        await stopNemoSpeech();
+        setPreviewingVoice(null);
+        setPreviewLoadingVoice(null);
+        return;
+      }
+
+      const sample = VOICE_PREVIEW_LINES[voiceId];
+      await stopNemoSpeech();
+      setPreviewingVoice(null);
+      setPreviewLoadingVoice(voiceId);
+      try {
+        const res = await apiRequest<{ audio_base64: string | null }>('/api/voice/tts', {
+          method: 'POST',
+          body: JSON.stringify({ text: sample.text, voice: voiceId }),
+        });
+        setPreviewLoadingVoice(null);
+        setPreviewingVoice(voiceId);
+        await playNemoAudio(
+          res.audio_base64,
+          sample.text,
+          () => setPreviewingVoice((curr) => (curr === voiceId ? null : curr)),
+          { pitch: sample.pitch, rate: 1.02 }
+        );
+      } catch {
+        setPreviewLoadingVoice(null);
+        setPreviewingVoice(voiceId);
+        await playNemoAudio(
+          null,
+          sample.text,
+          () => setPreviewingVoice((curr) => (curr === voiceId ? null : curr)),
+          { pitch: sample.pitch, rate: 1.02 }
+        );
+      }
+    },
+    [previewingVoice]
+  );
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -216,6 +328,125 @@ export default function SettingsScreen() {
     showToast('App Lock PIN enabled.');
   };
 
+  const openPasswordModal = () => {
+    setCurrPw('');
+    setNewPw('');
+    setConfirmPw('');
+    setShowPw(false);
+    setPwError('');
+    setPwModalOpen(true);
+  };
+
+  const handleSavePassword = async () => {
+    setPwError('');
+    const hasPw = user?.has_password !== false;
+    if (hasPw && !currPw) {
+      setPwError('Enter your current password.');
+      return;
+    }
+    if (newPw.length < 6) {
+      setPwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwError('Passwords do not match.');
+      return;
+    }
+    try {
+      setPwSaving(true);
+      const res = await setPassword(newPw, hasPw ? currPw : undefined);
+      setPwModalOpen(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      showToast(res.message || 'Password updated.');
+    } catch (err: any) {
+      setPwError(err?.message || 'Could not update password.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const openDeleteModal = () => {
+    if (user?.is_guest) {
+      openConfirm('delete_account');
+      return;
+    }
+    setDeleteMode(user?.has_password === false ? 'code' : 'password');
+    setDeletePassword('');
+    setDeleteCode('');
+    setDeleteCodeSent(false);
+    setDeleteError('');
+    setDeleteModalOpen(true);
+  };
+
+  const handleSendDeleteCode = async () => {
+    if (deleteCooldown > 0 || deleteCodeLoading) return;
+    setDeleteError('');
+    try {
+      setDeleteCodeLoading(true);
+      await apiRequest('/api/settings/account/request-delete-code', { method: 'POST' });
+      setDeleteCodeSent(true);
+      setDeleteCooldown(60);
+      Haptics.selectionAsync().catch(() => {});
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Could not send confirmation code.');
+    } finally {
+      setDeleteCodeLoading(false);
+    }
+  };
+
+  const handleScheduleDeletion = async () => {
+    setDeleteError('');
+    if (deleteMode === 'password') {
+      if (!deletePassword) {
+        setDeleteError('Enter your password to confirm deletion.');
+        return;
+      }
+    } else if (deleteCode.replace(/\D/g, '').length !== 6) {
+      setDeleteError('Enter the 6-digit confirmation code sent to your email.');
+      return;
+    }
+    try {
+      setDeleteSubmitting(true);
+      const res = await apiRequest<{
+        user?: any;
+        message?: string;
+        deletion_scheduled_for?: string;
+      }>('/api/settings/account/schedule-deletion', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(deleteMode === 'password'
+            ? { password: deletePassword }
+            : { code: deleteCode.replace(/\D/g, '') }),
+        }),
+      });
+      if (res.user) setUser(res.user);
+      setDeleteModalOpen(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      showToast(res.message || 'Account scheduled for deletion in 30 days.');
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Could not schedule deletion.');
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  };
+
+  const handleCancelDeletion = async () => {
+    try {
+      setCancellingDeletion(true);
+      const res = await apiRequest<{ user?: any; message?: string }>(
+        '/api/settings/account/cancel-deletion',
+        { method: 'POST' }
+      );
+      if (res.user) setUser(res.user);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      showToast(res.message || 'Account deletion cancelled!');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not cancel deletion.');
+    } finally {
+      setCancellingDeletion(false);
+    }
+  };
+
   const toggleAppPin = async (val: boolean) => {
     if (val) {
       setPinDraft('');
@@ -257,6 +488,54 @@ export default function SettingsScreen() {
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <Text style={[styles.title, { color: colors.heroDark }]}>Settings</Text>
+
+        {/* Pending Scheduled Account Deletion Banner */}
+        {user?.deletion_scheduled_for ? (
+          <View
+            style={[
+              styles.guestSyncCard,
+              {
+                backgroundColor: colors.dangerSoft,
+                borderColor: isDark ? 'rgba(248,113,113,0.45)' : '#FECACA',
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Clock size={16} color={colors.danger} />
+              <Text style={[styles.guestSyncTitle, { color: colors.danger }]}>
+                Account deletion scheduled
+              </Text>
+            </View>
+            <Text style={[styles.guestSyncSub, { color: colors.heroDark }]}>
+              Your account and data are set to be permanently erased on{' '}
+              <Text style={{ fontWeight: '800' }}>
+                {new Date(user.deletion_scheduled_for).toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                })}
+              </Text>
+              . Cancel now to keep everything safe.
+            </Text>
+            <Pressable
+              style={[
+                styles.saveBtn,
+                { backgroundColor: colors.primary, marginTop: 4, paddingVertical: 11 },
+                cancellingDeletion && { opacity: 0.7 },
+              ]}
+              disabled={cancellingDeletion}
+              onPress={handleCancelDeletion}
+            >
+              {cancellingDeletion ? (
+                <ActivityIndicator color={colors.onPrimary} size="small" />
+              ) : (
+                <Text style={[styles.saveBtnText, { color: colors.onPrimary, fontSize: 13.5 }]}>
+                  Cancel Deletion & Keep Account
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        ) : null}
 
         {/* Clean Account Identity Card (airy white in light mode, sleek slate in dark mode) */}
         <Pressable
@@ -578,6 +857,28 @@ export default function SettingsScreen() {
             />
           </View>
 
+          {!user?.is_guest ? (
+            <Pressable
+              style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
+              onPress={openPasswordModal}
+            >
+              <View style={[styles.iconBox, { backgroundColor: colors.primarySoft }]}>
+                <KeyRound size={16} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: colors.heroDark }]}>
+                  {user?.has_password === false ? 'Set Account Password' : 'Change Password'}
+                </Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                  {user?.has_password === false
+                    ? 'Add email + password login alongside Google'
+                    : 'Update your sign-in password'}
+                </Text>
+              </View>
+              <ChevronRight size={17} color={colors.textMuted} />
+            </Pressable>
+          ) : null}
+
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
             onPress={() => router.push({ pathname: '/legal', params: { tab: 'privacy' } } as any)}
@@ -647,12 +948,21 @@ export default function SettingsScreen() {
 
           <Pressable
             style={[styles.row, { borderTopColor: colors.surfaceMuted }]}
-            onPress={() => openConfirm('delete_account')}
+            onPress={openDeleteModal}
           >
             <View style={[styles.iconBox, { backgroundColor: colors.dangerSoft }]}>
               <Trash2 size={16} color={colors.danger} />
             </View>
-            <Text style={[styles.rowTitle, { color: colors.danger, flex: 1 }]}>Delete Account</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.rowTitle, { color: colors.danger }]}>
+                {user?.deletion_scheduled_for ? 'Manage Scheduled Deletion' : 'Delete Account'}
+              </Text>
+              {user?.deletion_scheduled_for ? (
+                <Text style={[styles.rowSub, { color: colors.danger }]}>
+                  Pending · tap to review or cancel above
+                </Text>
+              ) : null}
+            </View>
             <ChevronRight size={17} color={colors.textMuted} />
           </Pressable>
         </View>
@@ -699,20 +1009,22 @@ export default function SettingsScreen() {
         visible={voiceModalOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setVoiceModalOpen(false)}
+        onRequestClose={closeVoiceModal}
       >
         <View style={styles.modalBackdrop}>
           <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
             <View style={styles.dialogHead}>
               <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>Nemo Voice & Listening</Text>
-              <Pressable onPress={() => setVoiceModalOpen(false)} hitSlop={8}>
+              <Pressable onPress={closeVoiceModal} hitSlop={8}>
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
 
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Character Voice</Text>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Character Voice · Tap speaker to preview</Text>
             {NEMO_VOICE_OPTIONS.map((v) => {
               const active = nemoVoice === v.id;
+              const isPlaying = previewingVoice === v.id;
+              const isLoadingPreview = previewLoadingVoice === v.id;
               return (
                 <Pressable
                   key={v.id}
@@ -728,15 +1040,61 @@ export default function SettingsScreen() {
                     setNemoVoice(v.id as NemoVoiceId);
                   }}
                 >
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
-                      {v.label}
-                    </Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={[styles.rowTitle, { color: active ? colors.primaryDark : colors.text }]}>
+                        {v.label}
+                      </Text>
+                      {active ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: Radius.full,
+                            backgroundColor: isDark ? 'rgba(45,212,191,0.22)' : 'rgba(13,148,136,0.14)',
+                          }}
+                        >
+                          <Text style={{ fontSize: 9.5, fontWeight: '800', color: colors.primaryDark }}>
+                            Active
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 1 }}>{v.tag}</Text>
                   </View>
-                  {active ? (
-                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: colors.primaryDark }}>Active</Text>
-                  ) : null}
+                  <Pressable
+                    hitSlop={8}
+                    accessibilityLabel={isPlaying ? `Stop ${v.label} preview` : `Preview ${v.label} voice`}
+                    style={({ pressed }) => [
+                      {
+                        width: 34,
+                        height: 34,
+                        borderRadius: 17,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderWidth: 1,
+                        backgroundColor: isPlaying
+                          ? colors.primary
+                          : isDark
+                          ? 'rgba(255,255,255,0.06)'
+                          : colors.surface,
+                        borderColor: isPlaying ? colors.primary : colors.border,
+                      },
+                      pressed && { opacity: 0.78 },
+                    ]}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      handlePreviewVoice(v.id);
+                    }}
+                  >
+                    {isLoadingPreview ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : isPlaying ? (
+                      <Square size={12} color={colors.onPrimary} fill={colors.onPrimary} />
+                    ) : (
+                      <Volume2 size={16} color={active ? colors.primaryDark : colors.textSecondary} />
+                    )}
+                  </Pressable>
                 </Pressable>
               );
             })}
@@ -777,7 +1135,7 @@ export default function SettingsScreen() {
                 : 'Uses real-time browser captions on Web for fastest replies. Mobile always uses Whisper.'}
             </Text>
 
-            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={() => setVoiceModalOpen(false)}>
+            <Pressable style={[styles.saveBtn, { backgroundColor: colors.primary }]} onPress={closeVoiceModal}>
               <Text style={[styles.saveBtnText, { color: colors.onPrimary }]}>Done</Text>
             </Pressable>
           </View>
@@ -961,6 +1319,335 @@ export default function SettingsScreen() {
         </View>
       </Modal>
 
+      {/* Set / Change Password Modal */}
+      <Modal
+        visible={pwModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPwModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.dialog, { backgroundColor: colors.surface }]}>
+            <View style={styles.dialogHead}>
+              <Text style={[styles.dialogTitle, { color: colors.heroDark }]}>
+                {user?.has_password === false ? 'Set Password' : 'Change Password'}
+              </Text>
+              <Pressable onPress={() => setPwModalOpen(false)} hitSlop={8}>
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
+              {user?.has_password === false
+                ? 'You signed up with Google. Add a password so you can also sign in with your email address anytime.'
+                : 'Enter your current password and choose a new password (6+ characters).'}
+            </Text>
+
+            {pwError ? (
+              <Text
+                style={{
+                  color: colors.danger,
+                  backgroundColor: colors.dangerSoft,
+                  padding: 10,
+                  borderRadius: Radius.sm,
+                  fontSize: 12.5,
+                  fontWeight: '600',
+                }}
+              >
+                {pwError}
+              </Text>
+            ) : null}
+
+            {user?.has_password !== false ? (
+              <>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>Current Password</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, borderRadius: Radius.md, backgroundColor: colors.bg, paddingHorizontal: 12 }}>
+                  <TextInput
+                    style={{ flex: 1, paddingVertical: 11, fontSize: 14.5, color: colors.text }}
+                    placeholder="Current password"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry={!showPw}
+                    value={currPw}
+                    onChangeText={setCurrPw}
+                  />
+                  <Pressable onPress={() => setShowPw((v) => !v)} hitSlop={8}>
+                    {showPw ? <EyeOff size={17} color={colors.textMuted} /> : <Eye size={17} color={colors.textMuted} />}
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>New Password</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.border, borderRadius: Radius.md, backgroundColor: colors.bg, paddingHorizontal: 12 }}>
+              <TextInput
+                style={{ flex: 1, paddingVertical: 11, fontSize: 14.5, color: colors.text }}
+                placeholder="At least 6 characters"
+                placeholderTextColor={colors.textMuted}
+                secureTextEntry={!showPw}
+                value={newPw}
+                onChangeText={setNewPw}
+              />
+              {user?.has_password === false ? (
+                <Pressable onPress={() => setShowPw((v) => !v)} hitSlop={8}>
+                  {showPw ? <EyeOff size={17} color={colors.textMuted} /> : <Eye size={17} color={colors.textMuted} />}
+                </Pressable>
+              ) : null}
+            </View>
+
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Confirm New Password</Text>
+            <TextInput
+              style={[styles.input, { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text }]}
+              placeholder="Re-enter new password"
+              placeholderTextColor={colors.textMuted}
+              secureTextEntry={!showPw}
+              value={confirmPw}
+              onChangeText={setConfirmPw}
+              onSubmitEditing={handleSavePassword}
+            />
+
+            <Pressable
+              style={[styles.saveBtn, { backgroundColor: colors.primary }, pwSaving && { opacity: 0.7 }]}
+              disabled={pwSaving}
+              onPress={handleSavePassword}
+            >
+              {pwSaving ? (
+                <ActivityIndicator color={colors.onPrimary} size="small" />
+              ) : (
+                <Text style={[styles.saveBtnText, { color: colors.onPrimary }]}>Save Password</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Schedule Account Deletion Modal (30-day grace period + password/email verification) */}
+      <Modal
+        visible={deleteModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDeleteModalOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View
+            style={[
+              styles.dialog,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: 1,
+                maxHeight: '88%',
+                padding: 0,
+                overflow: 'hidden',
+              },
+            ]}
+          >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ padding: 20, gap: 14 }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1, minWidth: 0 }}>
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 12,
+                      backgroundColor: colors.dangerSoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Trash2 size={18} color={colors.danger} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.dialogTitle, { color: colors.heroDark, fontSize: 18 }]}>
+                      Delete Account
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: colors.danger, fontWeight: '700' }}>
+                      30-day recovery window
+                    </Text>
+                  </View>
+                </View>
+                <Pressable onPress={() => setDeleteModalOpen(false)} hitSlop={8}>
+                  <X size={20} color={colors.textSecondary} />
+                </Pressable>
+              </View>
+
+              <View
+                style={{
+                  backgroundColor: isDark ? 'rgba(239,68,68,0.08)' : '#FEF2F2',
+                  borderColor: isDark ? 'rgba(248,113,113,0.28)' : '#FECACA',
+                  borderWidth: 1,
+                  borderRadius: 14,
+                  padding: 13,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ fontSize: 12.5, lineHeight: 18.5, color: colors.heroDark }}>
+                  Your account won’t be wiped immediately. After{' '}
+                  <Text style={{ fontWeight: '800' }}>30 days</Text>, your profile, transactions, budgets, and Nemo chats will be permanently deleted.
+                </Text>
+                <Text style={{ fontSize: 12, lineHeight: 17.5, color: colors.textSecondary }}>
+                  We’ll email <Text style={{ fontWeight: '700', color: colors.heroDark }}>{user?.email}</Text> with the exact deletion date. Log back in anytime within 30 days to restore everything.
+                </Text>
+              </View>
+
+              {deleteError ? (
+                <Text
+                  style={{
+                    color: colors.danger,
+                    backgroundColor: colors.dangerSoft,
+                    padding: 10,
+                    borderRadius: Radius.sm,
+                    fontSize: 12.5,
+                    fontWeight: '600',
+                    textAlign: 'center',
+                  }}
+                >
+                  {deleteError}
+                </Text>
+              ) : null}
+
+              {deleteMode === 'password' ? (
+                <View style={{ gap: 8 }}>
+                  <Text style={[styles.label, { color: colors.textSecondary }]}>Confirm with Password</Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.bg, borderColor: colors.border, color: colors.text },
+                    ]}
+                    placeholder="Enter your account password"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry
+                    value={deletePassword}
+                    onChangeText={(v) => {
+                      setDeletePassword(v);
+                      if (deleteError) setDeleteError('');
+                    }}
+                  />
+                  <Pressable
+                    onPress={() => {
+                      setDeleteMode('code');
+                      setDeleteError('');
+                    }}
+                    style={{ alignSelf: 'flex-start', paddingVertical: 2 }}
+                    hitSlop={6}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                      Use email verification code instead
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={{ gap: 10 }}>
+                  <Text style={[styles.label, { color: colors.textSecondary }]}>
+                    Confirm via Email Code
+                  </Text>
+                  <Pressable
+                    style={[
+                      {
+                        backgroundColor: colors.primarySoft,
+                        borderColor: colors.primary,
+                        borderWidth: 1,
+                        borderRadius: Radius.full,
+                        paddingVertical: 12,
+                        paddingHorizontal: 14,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 7,
+                      },
+                      (deleteCooldown > 0 || deleteCodeLoading) && { opacity: 0.65 },
+                    ]}
+                    disabled={deleteCooldown > 0 || deleteCodeLoading}
+                    onPress={handleSendDeleteCode}
+                  >
+                    {deleteCodeLoading ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <>
+                        <MailCheck size={15} color={colors.primaryDark} />
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: colors.primaryDark }}>
+                          {deleteCooldown > 0
+                            ? `Resend code in ${deleteCooldown}s`
+                            : deleteCodeSent
+                            ? 'Resend 6-digit code'
+                            : 'Send 6-digit email code'}
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+
+                  {deleteCodeSent ? (
+                    <OtpCodeInput
+                      value={deleteCode}
+                      onChange={(next) => {
+                        setDeleteCode(next);
+                        if (deleteError) setDeleteError('');
+                      }}
+                      accentColor={colors.danger}
+                    />
+                  ) : null}
+
+                  {user?.has_password !== false ? (
+                    <Pressable
+                      onPress={() => {
+                        setDeleteMode('password');
+                        setDeleteError('');
+                      }}
+                      style={{ alignSelf: 'flex-start', paddingVertical: 2 }}
+                      hitSlop={6}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                        Confirm with password instead
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              )}
+
+              <View style={{ gap: 10, marginTop: 6 }}>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.stackDangerBtn,
+                    { backgroundColor: colors.danger },
+                    (deleteSubmitting || pressed) && { opacity: deleteSubmitting ? 0.7 : 0.9 },
+                  ]}
+                  disabled={deleteSubmitting}
+                  onPress={handleScheduleDeletion}
+                >
+                  {deleteSubmitting ? (
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                  ) : (
+                    <Text style={[styles.saveBtnText, { color: '#FFFFFF', fontSize: 14.5 }]}>
+                      Schedule Deletion
+                    </Text>
+                  )}
+                </Pressable>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.stackCancelBtn,
+                    {
+                      backgroundColor: colors.surfaceMuted,
+                      borderColor: colors.border,
+                    },
+                    pressed && { opacity: 0.85 },
+                  ]}
+                  onPress={() => setDeleteModalOpen(false)}
+                >
+                  <Text style={[styles.cancelBtnText, { color: colors.heroDark, fontSize: 14.5 }]}>
+                    Keep My Account
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
       {/* Confirmation Modal */}
       <Modal
         visible={confirmOpen}
@@ -1141,4 +1828,23 @@ const styles = StyleSheet.create({
   cancelBtn: { flex: 1, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' },
   cancelBtnText: { fontWeight: '700' },
   dangerBtn: { flex: 1, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' },
+  stackDangerBtn: {
+    width: '100%',
+    minHeight: 48,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderRadius: Radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stackCancelBtn: {
+    width: '100%',
+    minHeight: 46,
+    paddingVertical: 13,
+    paddingHorizontal: 18,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

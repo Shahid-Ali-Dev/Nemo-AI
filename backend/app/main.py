@@ -1,15 +1,34 @@
 # backend/app/main.py
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.db.database import close_db, get_pool, init_db
-from app.api import auth, bank_sync, chat, documents, finance, notifications, onboarding, statements, voice
+from app.api import auth, bank_sync, chat, documents, finance, legal, notifications, onboarding, statements, voice
+
+
+async def _deletion_purge_loop():
+    while True:
+        try:
+            await auth.purge_expired_deletions(get_pool())
+        except Exception:
+            pass
+        await asyncio.sleep(6 * 3600)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
-    yield
-    await close_db()
+    purge_task = asyncio.create_task(_deletion_purge_loop())
+    try:
+        yield
+    finally:
+        purge_task.cancel()
+        try:
+            await purge_task
+        except asyncio.CancelledError:
+            pass
+        await close_db()
 
 
 app = FastAPI(title="Nemo AI Finance API", version="1.0.0", lifespan=lifespan)
@@ -31,6 +50,7 @@ app.include_router(documents.router)
 app.include_router(chat.router)
 app.include_router(notifications.router)
 app.include_router(bank_sync.router)
+app.include_router(legal.router)
 
 @app.get("/health")
 async def health():

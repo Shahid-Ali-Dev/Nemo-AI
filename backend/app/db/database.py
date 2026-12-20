@@ -53,6 +53,66 @@ async def init_db() -> None:
             """
         )
 
+        # Idempotent auth, email verification, password management & scheduled deletion migrations
+        has_email_verified = await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'users' AND column_name = 'email_verified'
+            )
+            """
+        )
+        if not has_email_verified:
+            # Backfill existing accounts as verified so nobody gets locked out
+            await conn.execute(
+                "ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE;"
+            )
+            await conn.execute(
+                "ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT FALSE;"
+            )
+
+        await conn.execute(
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS has_password BOOLEAN NOT NULL DEFAULT TRUE;
+            """
+        )
+        await conn.execute(
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'email';
+            """
+        )
+        await conn.execute(
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
+            """
+        )
+        await conn.execute(
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS deletion_scheduled_for TIMESTAMPTZ;
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS email_verification_codes (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+                email TEXT NOT NULL,
+                purpose TEXT NOT NULL CHECK (purpose IN ('verify_email', 'reset_password', 'delete_account')),
+                code_hash TEXT NOT NULL,
+                attempts INT NOT NULL DEFAULT 0,
+                expires_at TIMESTAMPTZ NOT NULL,
+                consumed_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_evc_email_purpose
+            ON email_verification_codes(email, purpose, created_at DESC);
+            """
+        )
+
 
 async def close_db() -> None:
     global pool

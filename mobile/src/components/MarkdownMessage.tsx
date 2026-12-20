@@ -29,6 +29,88 @@ function splitTableRow(line: string): string[] {
     .map((c) => c.trim());
 }
 
+const AMOUNT_COL_HEADER_RE =
+  /(?:\b(?:amount|cost|price|total|balance|cap|limit|spent|remaining|delta|diff|difference|savings|target|budget|income|expense|value|pace)\b|[₹$€£])/i;
+const STRICT_NUMERIC_CELL_RE =
+  /^[~≈+\-\u2011\u2013\u2212]?\s*[₹$€£]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|\/[a-zA-Z]+)?$/;
+const NUM_WITH_NOTE_RE =
+  /^([~≈+\-\u2011\u2013\u2212]?\s*[₹$€£]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|\/[a-zA-Z]+)?)\s*\(([^()]{1,32})\)$/;
+const SHORT_PLACEHOLDER_RE = /^(?:—|–|-|n\/?a|tbd|none|\$?0|₹?0)$/i;
+
+function normalizeNumericSign(val: string): string {
+  return val.replace(/[\u2011\u2013\u2212](?=\s*[₹$€£]?\d)/g, '-');
+}
+
+function sanitizeTableBlock(headers: string[], rawRows: string[][]): {
+  headers: string[];
+  rows: string[][];
+  notes: string[];
+} {
+  const colCount = headers.length;
+  const normRows = rawRows.map((r) => {
+    const copy = r.slice(0, colCount);
+    while (copy.length < colCount) copy.push('');
+    return copy;
+  });
+
+  const numericCols = new Set<number>();
+  for (let ci = 1; ci < colCount; ci++) {
+    const hdrClean = stripMdForMeasure(headers[ci]);
+    if (!AMOUNT_COL_HEADER_RE.test(hdrClean)) continue;
+    const hasNumeric = normRows.some((r) => {
+      const clean = stripMdForMeasure(r[ci]);
+      return STRICT_NUMERIC_CELL_RE.test(clean) || NUM_WITH_NOTE_RE.test(clean);
+    });
+    if (hasNumeric) numericCols.add(ci);
+  }
+
+  if (numericCols.size === 0) {
+    return { headers, rows: normRows, notes: [] };
+  }
+
+  const keptRows: string[][] = [];
+  const notes: string[] = [];
+
+  for (const r of normRows) {
+    const row = [...r];
+    let dropRow = false;
+    for (const ci of Array.from(numericCols).sort((a, b) => a - b)) {
+      const rawCell = normalizeNumericSign(row[ci].trim());
+      const cleanCell = stripMdForMeasure(rawCell);
+      if (!cleanCell || SHORT_PLACEHOLDER_RE.test(cleanCell)) continue;
+      if (STRICT_NUMERIC_CELL_RE.test(cleanCell)) {
+        row[ci] = rawCell;
+        continue;
+      }
+      const noteMatch = cleanCell.match(NUM_WITH_NOTE_RE);
+      if (noteMatch) {
+        const numPart = normalizeNumericSign(noteMatch[1].trim());
+        const notePart = noteMatch[2].trim();
+        row[ci] = numPart;
+        if (colCount === 2) {
+          if (!row[0].toLowerCase().includes(notePart.toLowerCase())) {
+            row[0] = `${row[0].trim()} (${notePart})`;
+          }
+        } else {
+          const label = stripMdForMeasure(row[0]);
+          const hdr = stripMdForMeasure(headers[ci]);
+          notes.push(`**${label}** (${hdr}): ${notePart}`);
+        }
+        continue;
+      }
+      if (cleanCell.length >= 24 || cleanCell.split(/\s+/).length >= 4) {
+        const label = stripMdForMeasure(row[0]);
+        notes.push(label ? `**${label}:** ${rawCell}` : rawCell);
+        dropRow = true;
+        break;
+      }
+    }
+    if (!dropRow) keptRows.push(row);
+  }
+
+  return { headers, rows: keptRows, notes };
+}
+
 function parseMarkdownBlocks(raw: string): Block[] {
   const lines = (raw || '').replace(/\r\n/g, '\n').split('\n');
   const blocks: Block[] = [];
@@ -65,7 +147,13 @@ function parseMarkdownBlocks(raw: string): Block[] {
         }
         i++;
       }
-      blocks.push({ type: 'table', headers, rows });
+      const cleanTable = sanitizeTableBlock(headers, rows);
+      if (cleanTable.rows.length > 0) {
+        blocks.push({ type: 'table', headers: cleanTable.headers, rows: cleanTable.rows });
+      }
+      for (const note of cleanTable.notes) {
+        blocks.push({ type: 'bullet', text: note });
+      }
       continue;
     }
 
@@ -81,14 +169,18 @@ function parseMarkdownBlocks(raw: string): Block[] {
       continue;
     }
 
-    // Blockquote / callout
+    // Blockquote / callout (skip empty lone ">" lines)
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
-        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        const cleanedQuote = lines[i].trim().replace(/^>\s?/, '').trim();
+        if (cleanedQuote) quoteLines.push(cleanedQuote);
         i++;
       }
-      blocks.push({ type: 'quote', text: quoteLines.join(' ').trim() });
+      const quoteText = quoteLines.join(' ').trim();
+      if (quoteText) {
+        blocks.push({ type: 'quote', text: quoteText });
+      }
       continue;
     }
 
@@ -183,8 +275,8 @@ function renderInline(text: string, baseStyle: any, keyPrefix: string, colors: T
 }
 
 function isNumericCell(val: string): boolean {
-  const cleaned = val.replace(/[*`₹$€£,%\s+\-]/g, '');
-  return cleaned.length > 0 && /^\d+(\.\d+)?$/.test(cleaned);
+  const cleaned = stripMdForMeasure(val).replace(/[~≈₹$€£,%\s+\-\u2011\u2013\u2212]/g, '');
+  return cleaned.length > 0 && /^\d+(\.\d+)?(?:\/[a-zA-Z]+)?$/.test(cleaned);
 }
 
 function stripMdForMeasure(val: string): string {

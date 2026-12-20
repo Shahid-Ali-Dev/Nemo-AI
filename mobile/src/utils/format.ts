@@ -4,11 +4,17 @@ export const CURRENCY_SYMBOLS: Record<string, string> = {
   USD: '$',
   EUR: '€',
   GBP: '£',
+  CAD: 'CA$',
+  AUD: 'A$',
+  SGD: 'S$',
+  AED: 'AED ',
+  JPY: '¥',
+  CHF: 'CHF ',
 };
 
 export function getCurrencySymbol(currency?: string | null): string {
-  const code = (currency || 'INR').toUpperCase();
-  return CURRENCY_SYMBOLS[code] || '₹';
+  const code = (currency || 'INR').trim().toUpperCase();
+  return CURRENCY_SYMBOLS[code] || (code.length === 3 ? `${code} ` : '₹');
 }
 
 export function formatCurrency(

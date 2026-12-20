@@ -20,12 +20,16 @@ import * as Haptics from 'expo-haptics';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   CheckSquare,
   FileText,
+  Globe,
   Repeat,
+  RotateCcw,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   UploadCloud,
@@ -128,6 +132,20 @@ export default function BankStatementScreen() {
     Object.fromEntries((draft.statement_transactions || []).map((t) => [t.temp_id, true]))
   );
   const [duplicateIds, setDuplicateIds] = useState<Record<string, boolean>>({});
+  const existingTxnsRef = useRef<{ txn_date: string; amount: number; description: string }[]>([]);
+
+  // Currency Mismatch & FX Conversion State
+  const accountCurrency = (user?.currency || 'INR').trim().toUpperCase();
+  const [originalTxns, setOriginalTxns] = useState<ExtractedTransaction[]>([]);
+  const [currencyResolution, setCurrencyResolution] = useState<'none' | 'converted' | 'keep_as_account'>('none');
+  const [fxRate, setFxRate] = useState<number | null>(null);
+  const [fxRateInput, setFxRateInput] = useState('');
+  const [fxSource, setFxSource] = useState<'frankfurter' | 'fallback' | 'custom' | null>(null);
+  const [fxDate, setFxDate] = useState<string | null>(null);
+  const [fxLoading, setFxLoading] = useState(false);
+  const [fxError, setFxError] = useState('');
+  const [currencyModalOpen, setCurrencyModalOpen] = useState(false);
+  const [pendingSaveAfterResolve, setPendingSaveAfterResolve] = useState(false);
 
   // AI Profile Auto-Fill Verification Modal State
   const [verifyModalOpen, setVerifyModalOpen] = useState(false);
@@ -138,6 +156,136 @@ export default function BankStatementScreen() {
   const scrollRef = useRef<any>(null);
   const resultsYRef = useRef(0);
 
+  const normalizeIso = (raw?: string | null) => {
+    const clean = (raw || '').trim().toUpperCase();
+    return clean.length === 3 ? clean : accountCurrency;
+  };
+
+  const detectedCurrency = result ? normalizeIso(result.currency) : accountCurrency;
+  const hasCurrencyMismatch = Boolean(result && detectedCurrency !== accountCurrency);
+
+  const recomputeDuplicates = (
+    list: ExtractedTransaction[],
+    existing: { txn_date: string; amount: number; description: string }[],
+    preserveSelection = false
+  ) => {
+    const sigSet = new Set(
+      existing.map(
+        (e) => `${e.txn_date.slice(0, 10)}|${Math.round(e.amount)}|${(e.description || '').toLowerCase().trim()}`
+      )
+    );
+    const dupMap: Record<string, boolean> = {};
+    const selMap: Record<string, boolean> = {};
+    list.forEach((t) => {
+      const sig = `${t.txn_date.slice(0, 10)}|${Math.round(t.amount)}|${(t.description || '').toLowerCase().trim()}`;
+      if (sigSet.has(sig)) {
+        dupMap[t.temp_id] = true;
+        selMap[t.temp_id] = false;
+      } else {
+        selMap[t.temp_id] = true;
+      }
+    });
+    setDuplicateIds(dupMap);
+    if (!preserveSelection) {
+      setSelectedIds(selMap);
+    }
+    return { dupMap, selMap };
+  };
+
+  const fetchFxRate = async (fromCurr: string, toCurr: string) => {
+    setFxLoading(true);
+    setFxError('');
+    try {
+      const res = await apiRequest<{
+        base: string;
+        date: string;
+        rates: Record<string, number>;
+        source?: string;
+      }>(`/api/finance/fx-rates?base=${encodeURIComponent(fromCurr)}&to=${encodeURIComponent(toCurr)}`);
+      const r = res?.rates?.[toCurr];
+      if (typeof r === 'number' && r > 0) {
+        setFxRate(r);
+        setFxRateInput(r >= 10 ? r.toFixed(2) : r.toFixed(4));
+        setFxSource(res.source === 'frankfurter' ? 'frankfurter' : 'fallback');
+        setFxDate(res.date || null);
+      } else {
+        setFxError(`No rate available for ${fromCurr} → ${toCurr}. Enter one manually.`);
+      }
+    } catch (e: any) {
+      setFxError(e?.message || `Could not fetch ${fromCurr} → ${toCurr} rate. Enter one manually.`);
+    } finally {
+      setFxLoading(false);
+    }
+  };
+
+  const applyCurrencyConversion = (rateOverride?: number) => {
+    const useRate = rateOverride ?? (Number(fxRateInput.replace(/[^0-9.]/g, '')) || fxRate || 0);
+    if (!useRate || useRate <= 0) {
+      setFxError('Enter a valid positive exchange rate before converting.');
+      return null;
+    }
+    setFxError('');
+    setFxRate(useRate);
+    setFxRateInput(useRate >= 10 ? useRate.toFixed(2) : useRate.toFixed(4));
+    if (rateOverride === undefined && fxSource !== 'frankfurter' && fxSource !== 'fallback') {
+      setFxSource('custom');
+    }
+    const baseList = originalTxns.length > 0 ? originalTxns : txns;
+    const converted = baseList.map((t) => ({
+      ...t,
+      amount: Math.round(t.amount * useRate * 100) / 100,
+    }));
+    setTxns(converted);
+    setStatementTransactions(converted.filter((t) => selectedIds[t.temp_id] !== false));
+    setCurrencyResolution('converted');
+    setProfileApplied(false);
+    recomputeDuplicates(converted, existingTxnsRef.current, false);
+    const est = estimateProfileFromTransactions(converted, accountCurrency);
+    setAiProfile(est);
+    setVerifySavings(
+      String(draft.current_savings > 0 ? draft.current_savings : est.detected_savings_transfer || '')
+    );
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    return converted;
+  };
+
+  const keepAsAccountCurrency = () => {
+    const baseList = originalTxns.length > 0 ? originalTxns : txns;
+    setTxns(baseList);
+    setStatementTransactions(baseList.filter((t) => selectedIds[t.temp_id] !== false));
+    setCurrencyResolution('keep_as_account');
+    setProfileApplied(false);
+    recomputeDuplicates(baseList, existingTxnsRef.current, false);
+    const est = estimateProfileFromTransactions(baseList, accountCurrency);
+    setAiProfile(est);
+    setVerifySavings(
+      String(draft.current_savings > 0 ? draft.current_savings : est.detected_savings_transfer || '')
+    );
+    Haptics.selectionAsync().catch(() => {});
+    return baseList;
+  };
+
+  const revertCurrencyChoice = () => {
+    if (originalTxns.length > 0) {
+      setTxns(originalTxns);
+      setStatementTransactions(originalTxns);
+      recomputeDuplicates(originalTxns, existingTxnsRef.current, false);
+      const est = estimateProfileFromTransactions(originalTxns, detectedCurrency);
+      setAiProfile(est);
+    }
+    setCurrencyResolution('none');
+    setProfileApplied(false);
+    Haptics.selectionAsync().catch(() => {});
+  };
+
+  const originalById = React.useMemo(() => {
+    const m: Record<string, ExtractedTransaction> = {};
+    originalTxns.forEach((t) => {
+      m[t.temp_id] = t;
+    });
+    return m;
+  }, [originalTxns]);
+
   const scrollToResults = () => {
     setTimeout(() => {
       if (resultsYRef.current > 0) {
@@ -147,65 +295,61 @@ export default function BankStatementScreen() {
   };
 
   const applyExtractedList = async (data: StatementResult) => {
-    setResult(data);
+    const normalizedCurr = normalizeIso(data.currency);
+    const normalizedData: StatementResult = { ...data, currency: normalizedCurr };
+    setResult(normalizedData);
+    setOriginalTxns(data.transactions);
     setTxns(data.transactions);
     setProfileApplied(false);
+    setCurrencyResolution('none');
+    setFxRate(null);
+    setFxRateInput('');
+    setFxSource(null);
+    setFxDate(null);
+    setFxError('');
 
-    const dupMap: Record<string, boolean> = {};
-    const selMap: Record<string, boolean> = {};
-
+    let existingList: { txn_date: string; amount: number; description: string }[] = [];
     if (user) {
       try {
         const existingRes = await apiRequest<{
           transactions: { txn_date: string; amount: number; description: string }[];
         }>('/api/finance/transactions?month=all');
-        const sigSet = new Set(
-          existingRes.transactions.map(
-            (e) => `${e.txn_date.slice(0, 10)}|${Math.round(e.amount)}|${(e.description || '').toLowerCase().trim()}`
-          )
-        );
-        data.transactions.forEach((t) => {
-          const sig = `${t.txn_date.slice(0, 10)}|${Math.round(t.amount)}|${(t.description || '').toLowerCase().trim()}`;
-          if (sigSet.has(sig)) {
-            dupMap[t.temp_id] = true;
-            selMap[t.temp_id] = false;
-          } else {
-            selMap[t.temp_id] = true;
-          }
-        });
+        existingList = existingRes.transactions || [];
       } catch {
-        data.transactions.forEach((t) => {
-          selMap[t.temp_id] = true;
-        });
+        existingList = [];
       }
-    } else {
-      data.transactions.forEach((t) => {
-        selMap[t.temp_id] = true;
-      });
     }
+    existingTxnsRef.current = existingList;
 
-    setDuplicateIds(dupMap);
-    setSelectedIds(selMap);
+    const { selMap } = recomputeDuplicates(data.transactions, existingList, false);
     const activeList = data.transactions.filter((t) => selMap[t.temp_id] !== false);
     setStatementTransactions(activeList);
 
     // Prepare AI-estimated onboarding profile immediately for user verification
     const est =
       data.estimated_profile ||
-      estimateProfileFromTransactions(data.transactions, data.currency || user?.currency || 'INR');
+      estimateProfileFromTransactions(data.transactions, normalizedCurr);
     setAiProfile(est);
     setVerifySavings(
       String(draft.current_savings > 0 ? draft.current_savings : est.detected_savings_transfer || '')
     );
     setVerifiedChecked(false);
+
+    // Automatically fetch live FX rate when statement currency differs from account currency
+    if (normalizedCurr !== accountCurrency) {
+      fetchFxRate(normalizedCurr, accountCurrency);
+    }
+
     scrollToResults();
   };
 
   const openVerifyModal = () => {
     const activeTxns = txns.filter((t) => selectedIds[t.temp_id] !== false);
+    const effectiveCurr =
+      currencyResolution !== 'none' || !hasCurrencyMismatch ? accountCurrency : detectedCurrency;
     const freshEst = estimateProfileFromTransactions(
       activeTxns.length > 0 ? activeTxns : txns,
-      result?.currency || user?.currency || 'INR'
+      effectiveCurr
     );
     setAiProfile(freshEst);
     setVerifySavings(
@@ -338,6 +482,7 @@ export default function BankStatementScreen() {
 
     try {
       const form = new FormData();
+      form.append('original_filename', selectedFile.name || 'Bank Statement.pdf');
       await appendFileToFormData(form, 'file', {
         uri: selectedFile.uri,
         name: selectedFile.name,
@@ -424,17 +569,43 @@ export default function BankStatementScreen() {
     setSelectedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const finishOnboarding = async (skipStatement = false) => {
+  const persistStatementAndNavigate = async (
+    finalTxns: ExtractedTransaction[],
+    skipStatement = false,
+    meta?: { original_currency?: string; saved_currency?: string; fx_rate_applied?: number | null }
+  ) => {
     setSaving(true);
     setError('');
-    const finalTxns = skipStatement ? [] : txns.filter((t) => selectedIds[t.temp_id] !== false);
     setStatementTransactions(finalTxns);
 
     try {
       if (user) {
-        const updatedUser = await syncToBackend(true);
-        setUser(updatedUser);
-        router.replace('/(tabs)/home');
+        if (user.onboarding_completed && !profileApplied) {
+          // Safe import: never overwrite existing financial_profiles, budgets, or goals
+          if (!skipStatement && finalTxns.length > 0) {
+            await apiRequest('/api/finance/transactions/bulk-import', {
+              method: 'POST',
+              body: JSON.stringify({
+                transactions: finalTxns.map((t) => ({
+                  txn_date: t.txn_date,
+                  description: t.description,
+                  amount: t.amount,
+                  type: t.type,
+                  category: t.category,
+                  is_recurring: Boolean(t.is_recurring),
+                })),
+                source: selectedFile?.name === 'plaid-sandbox-sync.pdf' ? 'bank_sync' : 'statement',
+                mark_statement_uploaded: true,
+                ...meta,
+              }),
+            });
+          }
+          router.replace('/(tabs)/home');
+        } else {
+          const updatedUser = await syncToBackend(true);
+          setUser(updatedUser);
+          router.replace('/(tabs)/home');
+        }
       } else {
         setPendingOnboarding({ ...draft, statement_transactions: finalTxns });
         router.push('/(auth)/signup');
@@ -446,10 +617,35 @@ export default function BankStatementScreen() {
     }
   };
 
+  const finishOnboarding = async (skipStatement = false) => {
+    const finalTxns = skipStatement ? [] : txns.filter((t) => selectedIds[t.temp_id] !== false);
+    if (!skipStatement && finalTxns.length > 0 && hasCurrencyMismatch && currencyResolution === 'none') {
+      setPendingSaveAfterResolve(true);
+      setCurrencyModalOpen(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      return;
+    }
+
+    await persistStatementAndNavigate(finalTxns, skipStatement, {
+      original_currency: detectedCurrency,
+      saved_currency: accountCurrency,
+      fx_rate_applied: currencyResolution === 'converted' ? fxRate : null,
+    });
+  };
+
   const selectedTxns = txns.filter((t) => selectedIds[t.temp_id] !== false);
   const totalIncome = selectedTxns.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const totalExpenses = selectedTxns.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
-  const displayCurrency = result?.currency || user?.currency || 'INR';
+  const rawPreviewIncome = selectedTxns
+    .map((t) => (t.type === 'income' ? (originalById[t.temp_id]?.amount ?? t.amount) : 0))
+    .reduce((s, v) => s + v, 0);
+  const rawPreviewExpenses = selectedTxns
+    .map((t) => (t.type === 'expense' ? (originalById[t.temp_id]?.amount ?? t.amount) : 0))
+    .reduce((s, v) => s + v, 0);
+  const parsedCustomRate = Number(fxRateInput.replace(/[^0-9.]/g, '')) || 0;
+  const effectiveFxRate = parsedCustomRate > 0 ? parsedCustomRate : fxRate || 0;
+  const displayCurrency =
+    hasCurrencyMismatch && currencyResolution === 'none' ? detectedCurrency : accountCurrency;
   const symbol = getCurrencySymbol(displayCurrency);
   const duplicateCount = Object.values(duplicateIds).filter(Boolean).length;
 
@@ -542,66 +738,55 @@ export default function BankStatementScreen() {
 
         {selectedFile ? (
           <View style={{ gap: 10 }}>
-            <DocumentScanPreview
-              fileName={selectedFile.name}
-              fileSize={selectedFile.size}
-              pdfUri={Platform.OS === 'web' && selectedFile.uri ? selectedFile.uri : undefined}
-              bankLabel={result?.bank_name}
-              periodLabel={result?.statement_period}
-              previewRows={
-                result && txns.length > 0
-                  ? txns.slice(0, 5).map((t) => ({
-                      date: t.txn_date.slice(5, 10),
-                      label: t.description || t.category,
-                      amount: `${t.type === 'income' ? '+' : '-'}${formatCurrency(t.amount, result.currency || user?.currency || 'INR')}`,
-                      tag: t.type === 'income' ? 'INCOME' : t.category.toUpperCase().slice(0, 10),
-                      isIncome: t.type === 'income',
-                    }))
-                  : undefined
-              }
-              scanning={loading}
-              done={Boolean(result)}
-              stage={parseStage}
-              statusLabel={statusLabel}
-            />
-
-            <View style={[styles.previewCard, { backgroundColor: colors.surface, borderColor: result ? colors.success : colors.border }]}>
-              <View style={[styles.previewIconBox, { backgroundColor: result ? colors.successSoft : colors.primarySoft }]}>
-                <FileText size={22} color={result ? colors.success : colors.primary} />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={[styles.fileName, { color: colors.heroDark }]} numberOfLines={1}>
-                  {selectedFile.name}
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                  <Text style={[styles.fileMeta, { color: colors.textMuted }]}>
-                    {selectedFile.size ? `${(selectedFile.size / 1024).toFixed(1)} KB` : 'PDF Document'}
-                  </Text>
-                  <View style={[styles.pdfBadge, { backgroundColor: result ? colors.successSoft : colors.surfaceMuted }]}>
-                    <Text style={[styles.pdfBadgeText, { color: result ? colors.success : colors.primary }]}>
-                      {result
-                        ? result.document?.storage === 'cloudinary'
-                          ? 'CLOUD SAVED'
-                          : 'ANALYZED'
-                        : 'READY'}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-              {!result ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Pressable
-                    style={[styles.analyzeBtn, { backgroundColor: colors.primary }]}
-                    onPress={analyzePdf}
-                    disabled={loading}
+            {loading ? (
+              <DocumentScanPreview
+                fileName={selectedFile.name}
+                fileSize={selectedFile.size}
+                bankLabel={result?.bank_name}
+                periodLabel={result?.statement_period}
+                scanning
+                stage={parseStage}
+                statusLabel={statusLabel}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.previewCard,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: result ? colors.successBorder : colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.previewTopRow}>
+                  <View
+                    style={[
+                      styles.previewIconBox,
+                      { backgroundColor: result ? colors.successSoft : colors.primarySoft },
+                    ]}
                   >
-                    {loading ? (
-                      <ActivityIndicator color={colors.onPrimary} size="small" />
-                    ) : (
-                      <Text style={[styles.analyzeBtnText, { color: colors.onPrimary }]}>Scan with AI</Text>
-                    )}
-                  </Pressable>
-                  {!loading ? (
+                    <FileText size={20} color={result ? colors.success : colors.primary} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.fileName, { color: colors.heroDark }]} numberOfLines={2}>
+                      {selectedFile.name}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 3 }}>
+                      <Text style={[styles.fileMeta, { color: colors.textMuted }]}>
+                        {selectedFile.size ? `${(selectedFile.size / 1024).toFixed(1)} KB` : 'PDF Document'}
+                      </Text>
+                      <View style={[styles.pdfBadge, { backgroundColor: result ? colors.successSoft : colors.surfaceMuted }]}>
+                        <Text style={[styles.pdfBadgeText, { color: result ? colors.success : colors.primaryDark }]}>
+                          {result
+                            ? result.document?.storage === 'cloudinary'
+                              ? 'CLOUD SAVED'
+                              : 'ANALYZED'
+                            : 'READY'}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                  {!result ? (
                     <Pressable
                       hitSlop={8}
                       style={[styles.removeFileBtn, { backgroundColor: colors.surfaceMuted }]}
@@ -612,27 +797,43 @@ export default function BankStatementScreen() {
                     >
                       <X size={14} color={colors.textSecondary} />
                     </Pressable>
-                  ) : null}
+                  ) : result.document?.url ? (
+                    <Pressable
+                      style={[styles.viewBtn, { backgroundColor: colors.surfaceMuted }]}
+                      onPress={() => {
+                        const u = result.document?.url;
+                        if (!u) return;
+                        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                          window.open(u, '_blank', 'noopener,noreferrer');
+                        } else {
+                          Linking.openURL(u).catch(() => {});
+                        }
+                      }}
+                    >
+                      <Text style={[styles.viewBtnText, { color: colors.heroDark }]}>View</Text>
+                    </Pressable>
+                  ) : (
+                    <CheckCircle2 size={20} color={colors.success} />
+                  )}
                 </View>
-              ) : result.document?.url ? (
-                <Pressable
-                  style={[styles.analyzeBtn, { backgroundColor: colors.surfaceMuted }]}
-                  onPress={() => {
-                    const u = result.document?.url;
-                    if (!u) return;
-                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-                      window.open(u, '_blank', 'noopener,noreferrer');
-                    } else {
-                      Linking.openURL(u).catch(() => {});
-                    }
-                  }}
-                >
-                  <Text style={[styles.analyzeBtnText, { color: colors.heroDark }]}>View</Text>
-                </Pressable>
-              ) : (
-                <CheckCircle2 size={22} color={colors.success} />
-              )}
-            </View>
+
+                {!result ? (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.analyzeBtn,
+                      { backgroundColor: colors.primary },
+                      pressed && { opacity: 0.88 },
+                    ]}
+                    onPress={analyzePdf}
+                  >
+                    <Sparkles size={15} color={colors.onPrimary} />
+                    <Text style={[styles.analyzeBtnText, { color: colors.onPrimary }]}>
+                      Scan with AI
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -698,6 +899,181 @@ export default function BankStatementScreen() {
           <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
             <AlertCircle size={18} color={colors.danger} />
             <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text>
+          </View>
+        ) : null}
+
+        {/* Currency Mismatch Detection & Resolution Card */}
+        {result && txns.length > 0 && hasCurrencyMismatch ? (
+          <View
+            style={[
+              styles.fxCard,
+              {
+                backgroundColor:
+                  currencyResolution === 'converted'
+                    ? colors.successSoft
+                    : currencyResolution === 'keep_as_account'
+                    ? colors.surface
+                    : colors.warningSoft,
+                borderColor:
+                  currencyResolution === 'converted'
+                    ? colors.success
+                    : currencyResolution === 'keep_as_account'
+                    ? colors.border
+                    : colors.warning,
+              },
+            ]}
+          >
+            <View style={styles.fxHeaderRow}>
+              <View
+                style={[
+                  styles.fxIconBox,
+                  {
+                    backgroundColor:
+                      currencyResolution === 'converted'
+                        ? colors.success
+                        : currencyResolution === 'keep_as_account'
+                        ? colors.surfaceMuted
+                        : colors.warning,
+                  },
+                ]}
+              >
+                {currencyResolution === 'converted' ? (
+                  <Check size={16} color="#FFFFFF" />
+                ) : (
+                  <Globe
+                    size={16}
+                    color={currencyResolution === 'keep_as_account' ? colors.heroDark : '#FFFFFF'}
+                  />
+                )}
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fxTitle, { color: colors.heroDark }]}>
+                  {currencyResolution === 'converted'
+                    ? `Converted ${detectedCurrency} → ${accountCurrency}`
+                    : currencyResolution === 'keep_as_account'
+                    ? `Saving directly in ${accountCurrency}`
+                    : `Different currency detected (${detectedCurrency})`}
+                </Text>
+                <Text style={[styles.fxSub, { color: colors.textSecondary }]}>
+                  {currencyResolution === 'converted'
+                    ? `Using 1 ${detectedCurrency} = ${getCurrencySymbol(accountCurrency)}${
+                        fxRate ? (fxRate >= 10 ? fxRate.toFixed(2) : fxRate.toFixed(4)) : '-'
+                      }${fxSource === 'frankfurter' ? ' (live FX)' : fxSource === 'custom' ? ' (custom)' : ' (est.)'}. Original amounts shown below.`
+                    : currencyResolution === 'keep_as_account'
+                    ? `No conversion applied — useful if AI misread the currency symbol.`
+                    : `Document looks like ${detectedCurrency} (${getCurrencySymbol(detectedCurrency).trim()}), but your account uses ${accountCurrency} (${getCurrencySymbol(accountCurrency).trim()}).`}
+                </Text>
+              </View>
+            </View>
+
+            {currencyResolution === 'none' ? (
+              <>
+                <View style={styles.fxRateRow}>
+                  {fxLoading ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <ActivityIndicator size="small" color={colors.warning} />
+                      <Text style={[styles.fxRateText, { color: colors.textSecondary }]}>
+                        Fetching live {detectedCurrency} → {accountCurrency} rate...
+                      </Text>
+                    </View>
+                  ) : (
+                    <>
+                      <Text style={[styles.fxRateText, { color: colors.heroDark }]}>
+                        1 {detectedCurrency} ≈{' '}
+                        <Text style={{ fontWeight: '800' }}>
+                          {effectiveFxRate > 0
+                            ? `${getCurrencySymbol(accountCurrency)}${
+                                effectiveFxRate >= 10
+                                  ? effectiveFxRate.toFixed(2)
+                                  : effectiveFxRate.toFixed(4)
+                              }`
+                            : '—'}
+                        </Text>
+                        {fxSource === 'frankfurter'
+                          ? ` · Live${fxDate ? ` (${fxDate})` : ''}`
+                          : fxSource === 'fallback'
+                          ? ' · Estimated rate'
+                          : ''}
+                      </Text>
+                      <Pressable
+                        onPress={() => {
+                          setPendingSaveAfterResolve(false);
+                          setCurrencyModalOpen(true);
+                        }}
+                        hitSlop={6}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: colors.primary }}>
+                          Edit rate
+                        </Text>
+                      </Pressable>
+                    </>
+                  )}
+                </View>
+
+                {fxError ? (
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: colors.danger }}>{fxError}</Text>
+                ) : null}
+
+                <View style={styles.fxActionsRow}>
+                  <Pressable
+                    style={[
+                      styles.fxPrimaryBtn,
+                      {
+                        backgroundColor: colors.primary,
+                        opacity: effectiveFxRate > 0 ? 1 : 0.5,
+                      },
+                    ]}
+                    disabled={fxLoading || effectiveFxRate <= 0}
+                    onPress={() => applyCurrencyConversion(effectiveFxRate)}
+                  >
+                    <ArrowRightLeft size={14} color={colors.onPrimary} />
+                    <Text style={[styles.fxPrimaryBtnText, { color: colors.onPrimary }]}>
+                      Convert to {accountCurrency}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.fxSecondaryBtn,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                    onPress={keepAsAccountCurrency}
+                  >
+                    <Text style={[styles.fxSecondaryBtnText, { color: colors.heroDark }]}>
+                      Keep as {accountCurrency}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <View style={styles.fxActionsRow}>
+                <Pressable
+                  style={[
+                    styles.fxSecondaryBtn,
+                    { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'row', gap: 6 },
+                  ]}
+                  onPress={revertCurrencyChoice}
+                >
+                  <RotateCcw size={13} color={colors.heroDark} />
+                  <Text style={[styles.fxSecondaryBtnText, { color: colors.heroDark }]}>
+                    Undo
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.fxSecondaryBtn,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                  onPress={() => {
+                    setPendingSaveAfterResolve(false);
+                    setCurrencyModalOpen(true);
+                  }}
+                >
+                  <Text style={[styles.fxSecondaryBtnText, { color: colors.primary }]}>
+                    Change option / rate
+                  </Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         ) : null}
 
@@ -813,6 +1189,11 @@ export default function BankStatementScreen() {
                       </Text>
                       {t.is_recurring ? <Repeat size={13} color={colors.primary} /> : null}
                     </View>
+                    {currencyResolution === 'converted' && originalById[t.temp_id] ? (
+                      <Text style={{ fontSize: 10.5, fontWeight: '600', color: colors.textMuted }}>
+                        Original: {formatCurrency(originalById[t.temp_id].amount, detectedCurrency, { decimals: 2 })} → {symbol}
+                      </Text>
+                    ) : null}
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <Text style={[styles.txnDate, { color: colors.textMuted }]}>{t.txn_date}</Text>
                       <Pressable
@@ -863,7 +1244,13 @@ export default function BankStatementScreen() {
               <ActivityIndicator color={colors.onPrimary} />
             ) : (
               <Text style={[styles.primaryBtnText, { color: colors.onPrimary }]}>
-                Confirm & Build Snapshot
+                {user?.onboarding_completed && !profileApplied
+                  ? hasCurrencyMismatch && currencyResolution === 'none'
+                    ? 'Review Currency & Import'
+                    : `Import ${selectedTxns.length} Transaction${selectedTxns.length === 1 ? '' : 's'}`
+                  : hasCurrencyMismatch && currencyResolution === 'none'
+                  ? 'Review Currency & Confirm'
+                  : 'Confirm & Build Snapshot'}
               </Text>
             )}
           </Pressable>
@@ -887,6 +1274,165 @@ export default function BankStatementScreen() {
           </Text>
         </Pressable>
       </View>
+
+      {/* Currency Mismatch Resolution / Custom Rate Modal */}
+      <Modal
+        visible={currencyModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          setPendingSaveAfterResolve(false);
+          setCurrencyModalOpen(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={[styles.modalSheet, { backgroundColor: colors.surface }]}>
+            <View style={styles.modalHead}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <ArrowRightLeft size={20} color={colors.warning} />
+                <Text style={[styles.modalTitle, { color: colors.heroDark }]}>Currency Mismatch</Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  setPendingSaveAfterResolve(false);
+                  setCurrencyModalOpen(false);
+                }}
+                hitSlop={8}
+              >
+                <X size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <Text style={[styles.modalSub, { color: colors.textSecondary }]}>
+              This statement appears to be in{' '}
+              <Text style={{ fontWeight: '800', color: colors.heroDark }}>{detectedCurrency}</Text>, while
+              your account uses{' '}
+              <Text style={{ fontWeight: '800', color: colors.heroDark }}>{accountCurrency}</Text>. Choose
+              how to handle these amounts before saving:
+            </Text>
+
+            <View style={[styles.fxRateInputBox, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.fxRateLabel, { color: colors.textMuted }]}>
+                  EXCHANGE RATE (1 {detectedCurrency} IN {accountCurrency})
+                </Text>
+                <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
+                  {fxSource === 'frankfurter'
+                    ? `Live rate${fxDate ? ` · ${fxDate}` : ''}`
+                    : fxSource === 'fallback'
+                    ? 'Estimated offline rate (editable)'
+                    : 'Enter your preferred rate'}
+                </Text>
+              </View>
+              <Text style={[styles.prefixSym, { color: colors.textMuted }]}>
+                {getCurrencySymbol(accountCurrency).trim()}
+              </Text>
+              <TextInput
+                style={[styles.verifyInput, { color: colors.heroDark, borderBottomWidth: 1, borderBottomColor: colors.border }]}
+                keyboardType="decimal-pad"
+                placeholder="84.50"
+                placeholderTextColor={colors.textMuted}
+                value={fxRateInput}
+                onChangeText={(v) => {
+                  setFxRateInput(v);
+                  setFxSource('custom');
+                  setFxError('');
+                }}
+              />
+            </View>
+
+            {effectiveFxRate > 0 ? (
+              <View style={[styles.fxPreviewBox, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: colors.primaryDark }}>
+                  CONVERSION PREVIEW ({selectedTxns.length} SELECTED)
+                </Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+                  <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>Income</Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: colors.success }}>
+                    {formatCurrency(rawPreviewIncome, detectedCurrency)} →{' '}
+                    {formatCurrency(rawPreviewIncome * effectiveFxRate, accountCurrency)}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 }}>
+                  <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>Expenses</Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: colors.heroDark }}>
+                    {formatCurrency(rawPreviewExpenses, detectedCurrency)} →{' '}
+                    {formatCurrency(rawPreviewExpenses * effectiveFxRate, accountCurrency)}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            {fxError ? (
+              <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '600', marginTop: 6 }}>
+                {fxError}
+              </Text>
+            ) : null}
+
+            <View style={{ gap: 9, marginTop: 14 }}>
+              <Pressable
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: colors.primary, opacity: effectiveFxRate > 0 ? 1 : 0.45 },
+                ]}
+                disabled={effectiveFxRate <= 0}
+                onPress={async () => {
+                  const converted = applyCurrencyConversion(effectiveFxRate);
+                  setCurrencyModalOpen(false);
+                  if (converted && pendingSaveAfterResolve) {
+                    setPendingSaveAfterResolve(false);
+                    const toSave = converted.filter((t) => selectedIds[t.temp_id] !== false);
+                    await persistStatementAndNavigate(toSave, false, {
+                      original_currency: detectedCurrency,
+                      saved_currency: accountCurrency,
+                      fx_rate_applied: effectiveFxRate,
+                    });
+                  } else {
+                    setPendingSaveAfterResolve(false);
+                  }
+                }}
+              >
+                <Text style={[styles.primaryBtnText, { color: colors.onPrimary }]}>
+                  Convert {detectedCurrency} → {accountCurrency}
+                  {pendingSaveAfterResolve ? ' & Save' : ''}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={[
+                  styles.fxModalOutlineBtn,
+                  { borderColor: colors.border, backgroundColor: colors.bg },
+                ]}
+                onPress={async () => {
+                  const kept = keepAsAccountCurrency();
+                  setCurrencyModalOpen(false);
+                  if (pendingSaveAfterResolve) {
+                    setPendingSaveAfterResolve(false);
+                    const toSave = kept.filter((t) => selectedIds[t.temp_id] !== false);
+                    await persistStatementAndNavigate(toSave, false, {
+                      original_currency: detectedCurrency,
+                      saved_currency: accountCurrency,
+                      fx_rate_applied: null,
+                    });
+                  } else {
+                    setPendingSaveAfterResolve(false);
+                  }
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '800', color: colors.heroDark }}>
+                  Save directly in {accountCurrency} (AI got it wrong)
+                </Text>
+                <Text style={{ fontSize: 11.5, color: colors.textMuted, marginTop: 1 }}>
+                  No multiplier applied · keeps exact numbers shown
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* AI Auto-Fill Verification Modal (User must review & check box before applying!) */}
       <Modal
@@ -1090,14 +1636,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   altBtnText: { fontSize: 13, fontWeight: '800' },
-  previewCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: Radius.md, borderWidth: 1.5 },
-  previewIconBox: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  fileName: { fontSize: 14, fontWeight: '700' },
+  previewCard: { gap: 11, padding: 13, borderRadius: Radius.md, borderWidth: 1.2 },
+  previewTopRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  previewIconBox: { width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  fileName: { fontSize: 13.5, fontWeight: '700', lineHeight: 18 },
   fileMeta: { fontSize: 11.5, fontWeight: '600' },
   pdfBadge: { paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: Radius.full },
   pdfBadgeText: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.4 },
-  removeFileBtn: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  analyzeBtn: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: Radius.full },
+  removeFileBtn: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  viewBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: Radius.full, flexShrink: 0 },
+  viewBtnText: { fontWeight: '800', fontSize: 12 },
+  analyzeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: Radius.full,
+  },
   analyzeBtnText: { fontWeight: '800', fontSize: 13 },
   stepperCard: { borderRadius: Radius.md, padding: 14, borderWidth: 1, gap: 10 },
   stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1107,6 +1664,72 @@ const styles = StyleSheet.create({
   statusText: { fontSize: 13, flex: 1 },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, borderRadius: Radius.md },
   errorText: { fontSize: 13, flex: 1, fontWeight: '600' },
+
+  fxCard: {
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1.5,
+    gap: 10,
+    ...Shadow.card,
+  },
+  fxHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  fxIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    marginTop: 1,
+  },
+  fxTitle: { fontSize: 14, fontWeight: '800' },
+  fxSub: { fontSize: 12, lineHeight: 17, marginTop: 2 },
+  fxRateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fxRateText: { fontSize: 12, fontWeight: '600', flex: 1 },
+  fxActionsRow: { flexDirection: 'row', gap: 8 },
+  fxPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: Radius.full,
+  },
+  fxPrimaryBtnText: { fontSize: 13, fontWeight: '800' },
+  fxSecondaryBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  fxSecondaryBtnText: { fontSize: 12.5, fontWeight: '800' },
+  fxRateInputBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  fxRateLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+  fxPreviewBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    marginTop: 10,
+  },
+  fxModalOutlineBtn: {
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
 
   autoFillCard: {
     flexDirection: 'row',

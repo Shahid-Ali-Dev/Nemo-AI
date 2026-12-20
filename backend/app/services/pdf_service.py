@@ -1,7 +1,73 @@
 # backend/app/services/pdf_service.py
 import json
+import re
 from google.genai import types
 from app.services.ai_fallback import gemini_generate_with_fallback
+
+_CURRENCY_ALIAS_MAP = {
+    "₹": "INR",
+    "RS": "INR",
+    "RS.": "INR",
+    "INR": "INR",
+    "RUPEE": "INR",
+    "RUPEES": "INR",
+    "INDIAN RUPEE": "INR",
+    "INDIAN RUPEES": "INR",
+    "$": "USD",
+    "US$": "USD",
+    "USD": "USD",
+    "DOLLAR": "USD",
+    "DOLLARS": "USD",
+    "US DOLLAR": "USD",
+    "US DOLLARS": "USD",
+    "€": "EUR",
+    "EUR": "EUR",
+    "EURO": "EUR",
+    "EUROS": "EUR",
+    "£": "GBP",
+    "GBP": "GBP",
+    "POUND": "GBP",
+    "POUNDS": "GBP",
+    "BRITISH POUND": "GBP",
+    "STERLING": "GBP",
+    "C$": "CAD",
+    "CA$": "CAD",
+    "CAD": "CAD",
+    "A$": "AUD",
+    "AU$": "AUD",
+    "AUD": "AUD",
+    "S$": "SGD",
+    "SG$": "SGD",
+    "SGD": "SGD",
+    "AED": "AED",
+    "DIRHAM": "AED",
+    "DIRHAMS": "AED",
+    "¥": "JPY",
+    "JPY": "JPY",
+    "YEN": "JPY",
+    "CHF": "CHF",
+}
+
+
+def normalize_currency_code(raw: str | None, fallback: str | None = "INR") -> str | None:
+    """Normalize AI-extracted currency labels, symbols, or names into a 3-letter ISO code."""
+    if raw is None:
+        return fallback
+    cleaned = " ".join(str(raw).strip().upper().split())
+    if not cleaned or cleaned in ("UNKNOWN", "N/A", "NONE", "NULL"):
+        return fallback
+    if cleaned in _CURRENCY_ALIAS_MAP:
+        return _CURRENCY_ALIAS_MAP[cleaned]
+    # Check 3-letter ISO token anywhere inside e.g. "USD ($)" or "INR - Rupee"
+    iso_match = re.search(r"\b([A-Z]{3})\b", cleaned)
+    if iso_match and iso_match.group(1) not in ("THE", "AND", "FOR", "NOT"):
+        token = iso_match.group(1)
+        return _CURRENCY_ALIAS_MAP.get(token, token)
+    # Check symbol cues
+    for sym, code in (("₹", "INR"), ("€", "EUR"), ("£", "GBP"), ("US$", "USD"), ("CA$", "CAD"), ("A$", "AUD"), ("S$", "SGD"), ("$", "USD"), ("¥", "JPY")):
+        if sym in cleaned:
+            return code
+    return fallback
 
 ALLOWED_CATEGORIES = [
     "Salary & Income",
@@ -135,7 +201,7 @@ Otherwise, extract all transactions (up to 120 most recent) and return STRICT JS
   "is_valid_statement": true,
   "bank_name": "Detected bank name or Unknown",
   "statement_period": "e.g., Nov 2026 - Dec 2026",
-  "currency": "INR or USD or detected 3-letter ISO code",
+  "currency": "Exact 3-letter ISO currency code detected from symbols/bank country/text (e.g., USD, INR, EUR, GBP, CAD, AUD, SGD, AED, JPY)",
   "transactions": [
     {{
       "txn_date": "YYYY-MM-DD",
@@ -152,6 +218,7 @@ Rules:
 - Credits/deposits/salaries are type "income". Debits/withdrawals/payments are type "expense".
 - Amounts must always be positive numbers.
 - Mark `is_recurring: true` for rent, Netflix/Spotify/Apple/YouTube/cloud subscriptions, internet/phone bills, gym, insurance, or EMIs.
+- Detect `currency` strictly from the document itself (currency symbols like $/₹/€/£, country/bank name, address, ZIP/IFSC/routing hints). Do NOT assume INR if the document shows USD ($) or another currency.
 - Never invent transactions not present in the PDF."""
 
     response, _used_model = gemini_generate_with_fallback(
@@ -215,7 +282,7 @@ Rules:
         raise ValueError("No valid transactions were extracted from this PDF.")
 
     top_category = max(category_totals, key=category_totals.get) if category_totals else "Other"
-    detected_currency = data.get("currency", "INR")
+    detected_currency = normalize_currency_code(data.get("currency"), "INR") or "INR"
     estimated_profile = build_estimated_profile_from_txns(cleaned_txns, detected_currency)
 
     return {

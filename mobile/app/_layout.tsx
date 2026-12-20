@@ -1,7 +1,8 @@
 // mobile/app/_layout.tsx
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { Platform } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { useNotificationDeepLinks } from '../src/services/notifications';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -10,6 +11,11 @@ import { AppLockGate } from '../src/components/AppLockGate';
 import { useAuthStore } from '../src/store/authStore';
 import { registerUnauthorizedHandler, warmBackend } from '../src/services/api';
 import { useTheme } from '../src/theme/useTheme';
+
+// Hold the native launch screen until our root layout paints so there's zero blank flash
+if (Platform.OS !== 'web') {
+  SplashScreen.preventAutoHideAsync().catch(() => {});
+}
 
 export default function RootLayout() {
   const hydrate = useAuthStore((s) => s.hydrate);
@@ -48,8 +54,14 @@ export default function RootLayout() {
     return () => registerUnauthorizedHandler(null);
   }, [hydrate, logout, router]);
 
+  const handleLayoutRootView = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, []);
+
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <GestureHandlerRootView style={{ flex: 1 }} onLayout={handleLayoutRootView}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <AppLockGate>
         <Stack screenOptions={{ headerShown: false, animation: 'fade' }}>

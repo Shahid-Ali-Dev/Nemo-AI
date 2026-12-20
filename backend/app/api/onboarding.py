@@ -215,7 +215,30 @@ async def save_onboarding(
                 "SELECT id FROM savings_goals WHERE user_id = $1 LIMIT 1", user_id
             )
             if not existing_goal and payload.financial_goals:
-                target = max((payload.monthly_income or 30000) * 3, payload.current_savings + 25000)
+                user_curr = (
+                    payload.currency
+                    or await conn.fetchval("SELECT currency FROM users WHERE id = $1", user_id)
+                    or "INR"
+                ).upper()
+                cushion_by_curr = {
+                    "INR": 25000,
+                    "JPY": 100000,
+                    "AED": 5000,
+                    "USD": 1000,
+                    "EUR": 1000,
+                    "GBP": 1000,
+                    "CAD": 1000,
+                    "AUD": 1000,
+                    "SGD": 1000,
+                    "CHF": 1000,
+                }
+                fallback_income = {
+                    "INR": 30000,
+                    "JPY": 250000,
+                    "AED": 8000,
+                }.get(user_curr, 2500)
+                cushion = cushion_by_curr.get(user_curr, 1000)
+                target = max((payload.monthly_income or fallback_income) * 3, payload.current_savings + cushion)
                 await conn.execute(
                     """
                     INSERT INTO savings_goals (user_id, name, target_amount, current_amount)

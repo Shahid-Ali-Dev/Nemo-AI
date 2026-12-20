@@ -1,9 +1,10 @@
 # backend/app/api/statements.py
 import asyncio
 import logging
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from app.core.security import get_optional_user_id
 from app.db.database import get_pool
+from app.api.documents import format_doc_display_name
 from app.services.cloudinary_service import is_cloudinary_configured, upload_bytes_to_cloudinary
 from app.services.pdf_service import parse_bank_statement_pdf
 
@@ -14,9 +15,11 @@ router = APIRouter(prefix="/api/statements", tags=["statements"])
 @router.post("/parse")
 async def parse_statement(
     file: UploadFile = File(...),
+    original_filename: str | None = Form(default=None),
     user_id: str | None = Depends(get_optional_user_id),
 ):
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
+    preferred_name = (original_filename or file.filename or "").strip()
+    if not preferred_name or not preferred_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Please upload a PDF (.pdf) bank statement.")
 
     pdf_bytes = await file.read()
@@ -37,15 +40,20 @@ async def parse_statement(
         try:
             uploaded = await upload_bytes_to_cloudinary(
                 pdf_bytes,
-                filename=file.filename,
+                filename=preferred_name,
                 mime_type="application/pdf",
                 folder=f"nemo_ai/{user_id}/statements",
             )
-            summary = (
-                f"{result.get('bank_name', 'Bank Statement')} · "
-                f"{result.get('statement_period', '')} · "
-                f"{result.get('summary', {}).get('transaction_count', 0)} txns"
-            ).strip(" ·")
+            bank_label = (result.get("bank_name") or "").strip()
+            if bank_label.lower() in ("unknown", "n/a", "none"):
+                bank_label = ""
+            parts = [
+                bank_label,
+                (result.get("statement_period") or "").strip(),
+                f"{result.get('summary', {}).get('transaction_count', 0)} txns",
+            ]
+            summary = " · ".join(p for p in parts if p)
+            clean_stored_name = format_doc_display_name(preferred_name, "statement", summary)
             pool = get_pool()
             async with pool.acquire() as conn:
                 doc_row = await conn.fetchrow(
@@ -57,7 +65,7 @@ async def parse_statement(
                     RETURNING id, created_at
                     """,
                     user_id,
-                    uploaded["original_name"],
+                    clean_stored_name,
                     uploaded["size"],
                     uploaded["url"],
                     uploaded["public_id"],
@@ -67,7 +75,7 @@ async def parse_statement(
             document_meta = {
                 "id": str(doc_row["id"]),
                 "url": uploaded["url"],
-                "original_name": uploaded["original_name"],
+                "original_name": clean_stored_name,
                 "size": uploaded["size"],
                 "resource_type": uploaded["resource_type"],
                 "storage": "cloudinary",

@@ -100,6 +100,9 @@ interface PendingAttachment {
   mimeType: string;
   size?: number;
   file?: File;
+  savedDocId?: string;
+  resourceType?: string;
+  storage?: 'cloudinary' | 'ephemeral';
 }
 
 interface ChatMessage {
@@ -118,6 +121,18 @@ interface ChatSessionItem {
   last_message: string;
   updated_at: string;
 }
+
+const cleanPreviewText = (raw?: string): string => {
+  if (!raw) return '';
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/(\*\*|__|`|\*)/g, '')
+    .replace(/^[>#\-*•\s]+/gm, '')
+    .replace(/\|/g, ' · ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[·\-\s]+|[·\-\s]+$/g, '')
+    .trim();
+};
 
 export default function NemoChatScreen() {
   const { colors, isDark } = useTheme();
@@ -140,6 +155,12 @@ export default function NemoChatScreen() {
   ];
 
   const listRef = useRef<FlatList>(null);
+  const contentHeightRef = useRef(0);
+  const listHeightRef = useRef(0);
+  const isNearBottomRef = useRef(true);
+  const autoScrollUntilRef = useRef(0);
+  const scrollTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const scrollAnimatedRef = useRef(true);
   const handledPromptRef = useRef<string | null>(null);
   const ttsCacheRef = useRef<Record<string, string | null>>({});
   const editInputRef = useRef<any>(null);
@@ -285,6 +306,7 @@ export default function NemoChatScreen() {
       setMessages(res.messages);
       const lastBot = [...res.messages].reverse().find((m) => m.role === 'assistant');
       setMood(lastBot?.mood || 'idle');
+      scrollToEnd(false);
     } catch (err: any) {
       setErrorMsg(err.message || 'Could not load conversation.');
     }
@@ -292,6 +314,10 @@ export default function NemoChatScreen() {
 
   const startNewChat = () => {
     stopAnySpeech();
+    clearScrollTimers();
+    autoScrollUntilRef.current = 0;
+    contentHeightRef.current = 0;
+    isNearBottomRef.current = true;
     setSessionId(null);
     setMessages([]);
     setMood('idle');
@@ -313,15 +339,61 @@ export default function NemoChatScreen() {
       if (liveSessionId) {
         openSession(liveSessionId);
       }
+      const savedDoc = useAppPrefsStore.getState().consumePendingSavedDoc();
+      if (savedDoc) {
+        setErrorMsg('');
+        setPendingAttachment({
+          uri: savedDoc.url,
+          name: savedDoc.original_name,
+          mimeType: savedDoc.mime_type || 'application/pdf',
+          size: savedDoc.file_size,
+          savedDocId: savedDoc.id,
+          resourceType: savedDoc.resource_type,
+          storage: 'cloudinary',
+        });
+      }
       return () => {
         stopAnySpeech();
       };
     }, [loadSessions, stopAnySpeech])
   );
 
-  const scrollToEnd = () => {
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 140);
-  };
+  const clearScrollTimers = useCallback(() => {
+    for (const t of scrollTimersRef.current) clearTimeout(t);
+    scrollTimersRef.current = [];
+  }, []);
+
+  useEffect(() => clearScrollTimers, [clearScrollTimers]);
+
+  const performScrollToBottom = useCallback((animated: boolean) => {
+    const list = listRef.current;
+    if (!list) return;
+    if (contentHeightRef.current > 0 && listHeightRef.current > 0) {
+      const targetOffset = Math.max(0, contentHeightRef.current - listHeightRef.current);
+      list.scrollToOffset({ offset: targetOffset, animated });
+    } else {
+      list.scrollToEnd({ animated });
+    }
+  }, []);
+
+  const scrollToEnd = useCallback(
+    (animated = true) => {
+      clearScrollTimers();
+      isNearBottomRef.current = true;
+      scrollAnimatedRef.current = animated;
+      // Keep pinning to the true measured bottom while FlatList lays out dynamic
+      // markdown cells, tables, action cards, and follow-up chips.
+      autoScrollUntilRef.current = Date.now() + 900;
+      const t1 = setTimeout(() => performScrollToBottom(animated), 60);
+      const t2 = setTimeout(() => {
+        if (Date.now() <= autoScrollUntilRef.current) {
+          performScrollToBottom(animated);
+        }
+      }, 220);
+      scrollTimersRef.current = [t1, t2];
+    },
+    [clearScrollTimers, performScrollToBottom]
+  );
 
   const sendText = useCallback(
     async (overrideText?: string) => {
@@ -341,6 +413,7 @@ export default function NemoChatScreen() {
       try {
         const res = await apiRequest<{
           session_id: string;
+          user_message?: ChatMessage;
           message: ChatMessage;
           did_mutate_finance: boolean;
         }>('/api/chat/message', {
@@ -349,7 +422,10 @@ export default function NemoChatScreen() {
         });
 
         setSessionId(res.session_id);
-        setMessages((prev) => [...prev, res.message]);
+        setMessages((prev) => [
+          ...prev.map((m) => (m.id === tempUserId && res.user_message ? res.user_message : m)),
+          res.message,
+        ]);
         setMood(res.message.mood || 'idle');
         playFeedback('success');
         scrollToEnd();
@@ -365,7 +441,7 @@ export default function NemoChatScreen() {
         setSending(false);
       }
     },
-    [input, sending, sessionId, fetchDashboard, loadSessions, stopAnySpeech]
+    [input, sending, sessionId, fetchDashboard, loadSessions, stopAnySpeech, scrollToEnd]
   );
 
   // Auto-send prompt passed from Dashboard quick-prompt chips
@@ -503,7 +579,7 @@ export default function NemoChatScreen() {
       setSessionId(data.session_id);
       setMessages((prev) => [
         ...prev,
-        { id: `uv_${Date.now()}`, role: 'user', content: data.transcript },
+        data.user_message || { id: `uv_${Date.now()}`, role: 'user', content: data.transcript },
         data.message,
       ]);
       setMood(data.message.mood || 'happy');
@@ -562,18 +638,19 @@ export default function NemoChatScreen() {
       `Analyze this ${att.mimeType === 'application/pdf' ? 'PDF document' : 'image'} (${att.name}) and tell me the key details.`;
     const optimisticId = `tmp_att_${Date.now()}`;
     const localPreviewAtt: ChatAttachment = {
-      url: '',
-      local_uri: att.uri,
-      resource_type: att.mimeType.startsWith('image/') ? 'image' : 'raw',
+      url: att.savedDocId ? att.uri : '',
+      local_uri: att.savedDocId ? undefined : att.uri,
+      resource_type: att.resourceType || (att.mimeType.startsWith('image/') ? 'image' : 'raw'),
       mime_type: att.mimeType,
       original_name: att.name,
       size: att.size,
-      storage: 'ephemeral',
+      storage: att.savedDocId ? 'cloudinary' : 'ephemeral',
     };
 
     setPendingAttachment(null);
     setScanningAttachment(att);
     setInput('');
+    setInputHeight(38);
     setErrorMsg('');
     setSending(true);
     setMood('thinking');
@@ -586,25 +663,40 @@ export default function NemoChatScreen() {
     scrollToEnd();
 
     try {
-      const token = await getStoredToken();
-      const form = new FormData();
-      if (sessionId) form.append('session_id', sessionId);
-      form.append('message', note);
-      form.append('speak', 'false');
-      await appendFileToFormData(form, 'file', {
-        uri: att.uri,
-        name: att.name,
-        type: att.mimeType,
-        file: att.file,
-      });
+      let data: any;
+      if (att.savedDocId) {
+        // Reuse existing saved document in the cloud — zero duplicate uploads or vault rows
+        data = await apiRequest('/api/chat/ask-saved-document', {
+          method: 'POST',
+          timeoutMs: 45000,
+          body: JSON.stringify({
+            session_id: sessionId,
+            document_id: att.savedDocId,
+            message: note,
+            speak: false,
+          }),
+        });
+      } else {
+        const token = await getStoredToken();
+        const form = new FormData();
+        if (sessionId) form.append('session_id', sessionId);
+        form.append('message', note);
+        form.append('speak', 'false');
+        await appendFileToFormData(form, 'file', {
+          uri: att.uri,
+          name: att.name,
+          type: att.mimeType,
+          file: att.file,
+        });
 
-      const response = await fetch(`${API_BASE_URL}/api/chat/upload`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: form,
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || 'Could not analyze attachment.');
+        const response = await fetch(`${API_BASE_URL}/api/chat/upload`, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: form,
+        });
+        data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Could not analyze attachment.');
+      }
 
       setSessionId(data.session_id);
       setMessages((prev) => [
@@ -676,8 +768,11 @@ export default function NemoChatScreen() {
     }
   };
 
+  const isPersistedUuid = (id?: string) =>
+    Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+
   const regenerateReply = async (msg: ChatMessage) => {
-    if (sending || msg.id.startsWith('tmp_')) return;
+    if (sending || !isPersistedUuid(msg.id)) return;
     await stopAnySpeech();
 
     // Immediately clear target reply (& anything newer) so user visibly sees it regenerate
@@ -690,6 +785,7 @@ export default function NemoChatScreen() {
     setSending(true);
     setErrorMsg('');
     setMood('thinking');
+    scrollToEnd(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
@@ -731,6 +827,11 @@ export default function NemoChatScreen() {
     setEditNewAttachment(null);
     setEditKeepAttachment(true);
     await stopAnySpeech();
+
+    if (!isPersistedUuid(target.id)) {
+      setErrorMsg('Please wait a moment for this message to finish saving before editing.');
+      return;
+    }
 
     // Optimistically clear branch replies after edited message so regeneration feels crisp
     const prevSnapshot = messages;
@@ -1156,6 +1257,35 @@ export default function NemoChatScreen() {
             keyboardShouldPersistTaps="handled"
             removeClippedSubviews={false}
             showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onLayout={(e) => {
+              listHeightRef.current = e.nativeEvent.layout.height;
+              if (Date.now() <= autoScrollUntilRef.current) {
+                performScrollToBottom(scrollAnimatedRef.current);
+              }
+            }}
+            onContentSizeChange={(_w, h) => {
+              const prevH = contentHeightRef.current;
+              contentHeightRef.current = h;
+              if (
+                (Date.now() <= autoScrollUntilRef.current || isNearBottomRef.current) &&
+                Math.abs(h - prevH) > 2
+              ) {
+                performScrollToBottom(scrollAnimatedRef.current);
+              }
+            }}
+            onScrollBeginDrag={() => {
+              autoScrollUntilRef.current = 0;
+              clearScrollTimers();
+            }}
+            onScroll={(e) => {
+              const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+              contentHeightRef.current = contentSize.height;
+              listHeightRef.current = layoutMeasurement.height;
+              const distFromBottom =
+                contentSize.height - layoutMeasurement.height - contentOffset.y;
+              isNearBottomRef.current = distFromBottom < 120;
+            }}
             ListFooterComponent={
               sending ? (
                 scanningAttachment ? (
@@ -1214,7 +1344,7 @@ export default function NemoChatScreen() {
                 <Text style={[styles.pendingMeta, { color: colors.textMuted }]}>
                   {pendingAttachment.mimeType === 'application/pdf' ? 'PDF Document' : 'Image'}
                   {pendingAttachment.size ? ` · ${(pendingAttachment.size / 1024).toFixed(1)} KB` : ''}
-                  {' · Ready to analyze'}
+                  {pendingAttachment.savedDocId ? ' · Saved doc attached' : ' · Ready to analyze'}
                 </Text>
               </View>
               <Pressable
@@ -1633,7 +1763,7 @@ export default function NemoChatScreen() {
                         {s.title}
                       </Text>
                       <Text style={styles.sessionPreview} numberOfLines={1}>
-                        {s.last_message || 'Tap to continue'}
+                        {cleanPreviewText(s.last_message) || 'Tap to continue'}
                       </Text>
                     </View>
                     <Pressable

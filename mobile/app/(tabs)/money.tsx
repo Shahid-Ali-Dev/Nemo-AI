@@ -1,6 +1,7 @@
 // mobile/app/(tabs)/money.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -18,8 +19,10 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
+  AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -37,7 +40,7 @@ import {
 } from 'lucide-react-native';
 import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { MerchantIcon } from '../../src/components/MerchantIcon';
-import { apiRequest } from '../../src/services/api';
+import { API_BASE_URL, apiRequest, getStoredToken } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { TransactionItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
@@ -102,6 +105,9 @@ export default function MoneyScreen() {
   const [catFilter, setCatFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [toast, setToast] = useState('');
+  const [toastTone, setToastTone] = useState<'default' | 'success' | 'delete' | 'error'>('default');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastAnim = useRef(new Animated.Value(0)).current;
 
   // Custom Modal Form State
   const [modalOpen, setModalOpen] = useState(false);
@@ -125,6 +131,13 @@ export default function MoneyScreen() {
   const [smsText, setSmsText] = useState('');
   const [smsLoading, setSmsLoading] = useState(false);
   const [smsError, setSmsError] = useState('');
+  const [smsCurrencyMismatch, setSmsCurrencyMismatch] = useState<{
+    from: string;
+    originalAmount: number;
+    rate: number | null;
+    source: string;
+    loading: boolean;
+  } | null>(null);
 
   // Multi-format Export Sheet State
   const [exportOpen, setExportOpen] = useState(false);
@@ -142,6 +155,7 @@ export default function MoneyScreen() {
         parsed: {
           type: 'income' | 'expense';
           amount: number;
+          currency?: string | null;
           category: string;
           description: string;
           txn_date: string;
@@ -152,6 +166,8 @@ export default function MoneyScreen() {
         body: JSON.stringify({ text: smsText.trim() }),
       });
       const p = res.parsed;
+      const detectedCurr = (p.currency || '').trim().toUpperCase();
+      const targetCurr = (currency || 'INR').trim().toUpperCase();
       setSmsOpen(false);
       setSmsText('');
       setEditingId(null);
@@ -163,6 +179,36 @@ export default function MoneyScreen() {
       setFrequency(p.is_recurring ? 'monthly' : 'one_time');
       setIsRecurring(p.is_recurring);
       setFormError('');
+      if (detectedCurr && detectedCurr.length === 3 && detectedCurr !== targetCurr) {
+        setSmsCurrencyMismatch({
+          from: detectedCurr,
+          originalAmount: p.amount,
+          rate: null,
+          source: '',
+          loading: true,
+        });
+        apiRequest<{ rates: Record<string, number>; source?: string }>(
+          `/api/finance/fx-rates?base=${encodeURIComponent(detectedCurr)}&to=${encodeURIComponent(targetCurr)}`
+        )
+          .then((fx) => {
+            const r = fx?.rates?.[targetCurr];
+            setSmsCurrencyMismatch((prev) =>
+              prev && prev.from === detectedCurr
+                ? {
+                    ...prev,
+                    rate: typeof r === 'number' && r > 0 ? r : null,
+                    source: fx?.source === 'frankfurter' ? 'live' : 'est.',
+                    loading: false,
+                  }
+                : prev
+            );
+          })
+          .catch(() => {
+            setSmsCurrencyMismatch((prev) => (prev ? { ...prev, loading: false } : prev));
+          });
+      } else {
+        setSmsCurrencyMismatch(null);
+      }
       setModalOpen(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err: any) {
@@ -172,10 +218,37 @@ export default function MoneyScreen() {
     }
   };
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 2800);
-  };
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = useCallback(
+    (msg: string, tone: 'default' | 'success' | 'delete' | 'error' = 'default') => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setToastTone(tone);
+      setToast(msg);
+      toastAnim.stopAnimation();
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        speed: 22,
+        bounciness: 5,
+      }).start();
+      toastTimerRef.current = setTimeout(() => {
+        Animated.timing(toastAnim, {
+          toValue: 0,
+          duration: 200,
+          useNativeDriver: true,
+        }).start(({ finished }) => {
+          if (finished) setToast('');
+        });
+      }, 2600);
+    },
+    [toastAnim]
+  );
 
   const openCreateModal = useCallback((defaultType: 'expense' | 'income') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -271,6 +344,7 @@ export default function MoneyScreen() {
     setTxnDate(t.txn_date);
     setFrequency(t.frequency || 'one_time');
     setIsRecurring(t.is_recurring);
+    setSmsCurrencyMismatch(null);
     setFormError('');
     setModalOpen(true);
   };
@@ -297,13 +371,14 @@ export default function MoneyScreen() {
 
     try {
       setSaving(true);
+      setSmsCurrencyMismatch(null);
       setModalOpen(false);
       if (editingId) {
         await updateTransaction(editingId, payload);
-        showToast('Transaction updated.');
+        showToast('Transaction updated.', 'success');
       } else {
         await addTransaction(payload);
-        showToast(`${formType === 'income' ? 'Income' : 'Expense'} added.`);
+        showToast(`${formType === 'income' ? 'Income' : 'Expense'} added.`, 'success');
       }
       playFeedback('success');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -323,9 +398,9 @@ export default function MoneyScreen() {
     playFeedback('delete');
     try {
       await deleteTransaction(id);
-      showToast('Transaction deleted.');
+      showToast('Transaction deleted.', 'delete');
     } catch (err: any) {
-      showToast(err.message || 'Could not delete transaction.');
+      showToast(err.message || 'Could not delete transaction.', 'error');
     }
   };
 
@@ -337,14 +412,7 @@ export default function MoneyScreen() {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&apos;');
 
-  const escapeHtml = (val: string) =>
-    String(val ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-
-  const runExport = async (fmt: 'csv' | 'xls' | 'json' | 'html') => {
+  const runExport = async (fmt: 'csv' | 'xls' | 'json' | 'pdf') => {
     if (filteredTxns.length === 0) {
       setExportOpen(false);
       showToast('No transactions to export.');
@@ -353,7 +421,78 @@ export default function MoneyScreen() {
 
     const periodTag = periodFilter === 'month' ? selectedMonth : 'all';
     const baseName = `nemo_transactions_${periodTag}`;
-    let fileName = `${baseName}.${fmt}`;
+    const fileName = `${baseName}.${fmt}`;
+
+    if (fmt === 'pdf') {
+      setExportingFmt('pdf');
+      try {
+        const periodLabel =
+          periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'long') : 'All Time';
+        const bodyPayload = JSON.stringify({
+          period_label: periodLabel,
+          period_tag: periodTag,
+          currency,
+          income: summary.income,
+          expense: summary.expense,
+          net: summary.net,
+          transactions: filteredTxns.map((t) => ({
+            txn_date: t.txn_date,
+            type: t.type,
+            category: t.category,
+            description: t.description || t.category,
+            amount: t.amount,
+            is_recurring: Boolean(t.is_recurring),
+          })),
+        });
+
+        if (Platform.OS === 'web' && typeof document !== 'undefined') {
+          const token = await getStoredToken();
+          const resp = await fetch(`${API_BASE_URL}/api/finance/export-pdf`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: bodyPayload,
+          });
+          if (!resp.ok) throw new Error('Could not generate PDF statement.');
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          a.click();
+          URL.revokeObjectURL(url);
+          setExportOpen(false);
+          showToast(`Exported ${filteredTxns.length} records as .pdf`, 'success');
+        } else {
+          const res = await apiRequest<{ filename: string; base64: string }>(
+            '/api/finance/export-pdf?encoding=base64',
+            {
+              method: 'POST',
+              body: bodyPayload,
+            }
+          );
+          const uri = `${FileSystem.cacheDirectory || ''}${res.filename || fileName}`;
+          await FileSystem.writeAsStringAsync(uri, res.base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          setExportOpen(false);
+          await Share.share({
+            title: res.filename || fileName,
+            url: uri,
+          }).catch(() => {});
+          showToast(`Prepared ${res.filename || fileName} (${filteredTxns.length} records)`, 'success');
+        }
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      } catch (err: any) {
+        showToast(err?.message || 'Could not export .pdf', 'error');
+      } finally {
+        setExportingFmt(null);
+      }
+      return;
+    }
+
     let mimeType = 'text/plain;charset=utf-8;';
     let content = '';
 
@@ -420,16 +559,6 @@ export default function MoneyScreen() {
         null,
         2
       );
-    } else {
-      mimeType = 'text/html;charset=utf-8;';
-      const periodLabel = periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'long') : 'All Time';
-      const rowsHtml = filteredTxns
-        .map(
-          (t) =>
-            `<tr><td>${escapeHtml(t.txn_date)}</td><td>${escapeHtml(t.description || t.category)}</td><td>${escapeHtml(t.category)}</td><td>${t.is_recurring ? 'Yes' : '—'}</td><td style="text-align:right;font-weight:700;color:${t.type === 'income' ? '#059669' : '#0F172A'}">${t.type === 'income' ? '+' : '-'}${escapeHtml(formatCurrency(t.amount, currency))}</td></tr>`
-        )
-        .join('');
-      content = `<!doctype html><html><head><meta charset="utf-8"><title>Nemo AI Report — ${escapeHtml(periodLabel)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;color:#0F172A}h1{margin:0 0 4px}p.sub{color:#64748B;margin:0 0 20px}.cards{display:flex;gap:12px;margin-bottom:24px}.card{flex:1;background:#F4F7FA;padding:14px;border-radius:12px}.lbl{font-size:11px;color:#64748B;text-transform:uppercase;font-weight:700}.val{font-size:20px;font-weight:800;margin-top:4px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:10px 8px;border-bottom:1px solid #E2E8F0;text-align:left}th{background:#E6F6F5;color:#0F766E;font-size:11px;text-transform:uppercase}</style></head><body><h1>Nemo AI Statement</h1><p class="sub">${escapeHtml(periodLabel)} · ${filteredTxns.length} transactions · Exported ${escapeHtml(new Date().toISOString().slice(0, 10))}</p><div class="cards"><div class="card"><div class="lbl">Income</div><div class="val" style="color:#059669">${escapeHtml(formatCurrency(summary.income, currency))}</div></div><div class="card"><div class="lbl">Expenses</div><div class="val">${escapeHtml(formatCurrency(summary.expense, currency))}</div></div><div class="card"><div class="lbl">Net Flow</div><div class="val" style="color:${summary.net >= 0 ? '#0D9488' : '#DC2626'}">${escapeHtml(formatCurrency(summary.net, currency, { showSign: true }))}</div></div></div><table><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Recurring</th><th style="text-align:right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
     }
 
     setExportingFmt(fmt);
@@ -443,7 +572,7 @@ export default function MoneyScreen() {
         a.click();
         URL.revokeObjectURL(url);
         setExportOpen(false);
-        showToast(`Exported ${filteredTxns.length} records as .${fmt}`);
+        showToast(`Exported ${filteredTxns.length} records as .${fmt}`, 'success');
       } else {
         const uri = `${FileSystem.cacheDirectory || ''}${fileName}`;
         await FileSystem.writeAsStringAsync(uri, content, { encoding: FileSystem.EncodingType.UTF8 });
@@ -453,11 +582,11 @@ export default function MoneyScreen() {
           message: fmt === 'csv' || fmt === 'json' ? content.slice(0, 12000) : `Saved ${fileName} (${filteredTxns.length} records)`,
           url: uri,
         }).catch(() => {});
-        showToast(`Prepared ${fileName} (${filteredTxns.length} records)`);
+        showToast(`Prepared ${fileName} (${filteredTxns.length} records)`, 'success');
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err: any) {
-      showToast(err?.message || `Could not export .${fmt}`);
+      showToast(err?.message || `Could not export .${fmt}`, 'error');
     } finally {
       setExportingFmt(null);
     }
@@ -478,41 +607,36 @@ export default function MoneyScreen() {
   const currentMonth = getCurrentMonthKey();
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.bg }]} edges={['top']}>
-      <ScrollView
-        contentContainerStyle={styles.scroll}
-        showsVerticalScrollIndicator={false}
-        stickyHeaderIndices={[]}
-      >
-        {/* Clean, Unobstructed Header */}
-        <View style={styles.header}>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.title, { color: colors.heroDark }]} numberOfLines={1}>Money & Activity</Text>
-            <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-              {filteredTxns.length} record{filteredTxns.length === 1 ? '' : 's'} ·{' '}
-              {periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'short') : 'All Time'}
-            </Text>
+    <View style={[styles.container, { backgroundColor: colors.bg }]}>
+      <SafeAreaView style={{ flex: 1 }} edges={['top']}>
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          showsVerticalScrollIndicator={false}
+          stickyHeaderIndices={[]}
+        >
+          {/* Clean, Unobstructed Header */}
+          <View style={styles.header}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.title, { color: colors.heroDark }]} numberOfLines={1}>Money & Activity</Text>
+              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+                {filteredTxns.length} record{filteredTxns.length === 1 ? '' : 's'} ·{' '}
+                {periodFilter === 'month' ? formatMonthLabel(selectedMonth, 'short') : 'All Time'}
+              </Text>
+            </View>
+            <Pressable
+              style={[styles.csvBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setExportOpen(true);
+              }}
+              accessibilityLabel="Export transactions"
+            >
+              <Download size={14} color={colors.primaryDark} />
+              <Text style={[styles.csvBtnText, { color: colors.primaryDark }]}>Export</Text>
+            </Pressable>
           </View>
-          <Pressable
-            style={[styles.csvBtn, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              setExportOpen(true);
-            }}
-            accessibilityLabel="Export transactions"
-          >
-            <Download size={14} color={colors.primaryDark} />
-            <Text style={[styles.csvBtnText, { color: colors.primaryDark }]}>Export</Text>
-          </Pressable>
-        </View>
 
-        {toast ? (
-          <View style={[styles.toast, { backgroundColor: isDark ? colors.primary : colors.heroDark }]}>
-            <Text style={[styles.toastText, { color: isDark ? '#0B162C' : '#FFF' }]}>{toast}</Text>
-          </View>
-        ) : null}
-
-        {/* Summary Card */}
+          {/* Summary Card */}
         <View style={[styles.summaryCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <View style={styles.summaryBox}>
             <View style={styles.summaryLabelRow}>
@@ -886,6 +1010,67 @@ export default function MoneyScreen() {
                 value={amount}
                 onChangeText={setAmount}
               />
+              {smsCurrencyMismatch ? (
+                <View
+                  style={{
+                    backgroundColor: colors.warningSoft,
+                    borderColor: colors.warning,
+                    borderWidth: 1,
+                    borderRadius: 12,
+                    padding: 10,
+                    gap: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.heroDark }}>
+                    Detected {smsCurrencyMismatch.from} ({getCurrencySymbol(smsCurrencyMismatch.from).trim()}
+                    {smsCurrencyMismatch.originalAmount}) — your account uses {currency}.
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <Pressable
+                      disabled={smsCurrencyMismatch.loading || !smsCurrencyMismatch.rate}
+                      onPress={() => {
+                        if (!smsCurrencyMismatch.rate) return;
+                        const converted = Math.round(smsCurrencyMismatch.originalAmount * smsCurrencyMismatch.rate * 100) / 100;
+                        setAmount(String(converted));
+                        setSmsCurrencyMismatch(null);
+                        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                      }}
+                      style={{
+                        flex: 1,
+                        backgroundColor: colors.primary,
+                        borderRadius: Radius.full,
+                        paddingVertical: 8,
+                        alignItems: 'center',
+                        opacity: smsCurrencyMismatch.rate ? 1 : 0.55,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: colors.onPrimary }}>
+                        {smsCurrencyMismatch.loading
+                          ? 'Loading rate...'
+                          : smsCurrencyMismatch.rate
+                          ? `Convert to ${symbol}${Math.round(smsCurrencyMismatch.originalAmount * smsCurrencyMismatch.rate)} (${smsCurrencyMismatch.source})`
+                          : 'Rate unavailable'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setSmsCurrencyMismatch(null)}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: Radius.full,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        backgroundColor: colors.surface,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: colors.heroDark }}>
+                        Keep as {currency}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
 
               <Text style={styles.label}>{formType === 'income' ? 'Income Source' : 'Category'}</Text>
               <ScrollView
@@ -1065,9 +1250,9 @@ export default function MoneyScreen() {
             </View>
 
             {[
+              { fmt: 'pdf' as const, label: 'PDF Statement', ext: '.pdf', sub: 'Clean formatted statement ready to share or print', Icon: FileText, tint: colors.indigo, bg: colors.indigoSoft },
               { fmt: 'csv' as const, label: 'CSV Spreadsheet', ext: '.csv', sub: 'Excel, Google Sheets, Numbers', Icon: FileSpreadsheet, tint: colors.success, bg: colors.successSoft },
               { fmt: 'xls' as const, label: 'Excel Workbook', ext: '.xls', sub: 'Styled headers & typed amount cells', Icon: FileSpreadsheet, tint: colors.primary, bg: colors.primarySoft },
-              { fmt: 'html' as const, label: 'Printable Report (PDF)', ext: '.html', sub: 'Clean summary statement to print or save', Icon: FileText, tint: colors.indigo, bg: colors.indigoSoft },
               { fmt: 'json' as const, label: 'JSON Backup', ext: '.json', sub: 'Structured data with totals & metadata', Icon: FileCode2, tint: colors.warning, bg: colors.warningSoft },
             ].map(({ fmt, label, ext, sub, Icon, tint, bg }) => (
               <Pressable
@@ -1095,7 +1280,60 @@ export default function MoneyScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+      </SafeAreaView>
+
+      {toast ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.toastOverlay,
+            {
+              top: insets.top + 8,
+              opacity: toastAnim,
+              transform: [
+                {
+                  translateY: toastAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-12, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.toast,
+              {
+                backgroundColor:
+                  toastTone === 'error'
+                    ? colors.danger
+                    : isDark
+                    ? '#16263F'
+                    : colors.heroDark,
+                borderColor:
+                  toastTone === 'error'
+                    ? 'rgba(255,255,255,0.2)'
+                    : isDark
+                    ? 'rgba(148,163,184,0.28)'
+                    : 'rgba(255,255,255,0.12)',
+              },
+            ]}
+          >
+            {toastTone === 'delete' ? (
+              <Trash2 size={14} color={isDark ? '#FCA5A5' : '#FDA4AF'} />
+            ) : toastTone === 'error' ? (
+              <AlertCircle size={14} color="#FFFFFF" />
+            ) : (
+              <CheckCircle2 size={14} color={isDark ? colors.primary : '#5EEAD4'} />
+            )}
+            <Text style={[styles.toastText, { color: '#FFFFFF' }]} numberOfLines={2}>
+              {toast}
+            </Text>
+          </View>
+        </Animated.View>
+      ) : null}
+    </View>
   );
 }
 
@@ -1182,14 +1420,31 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
   exportLabel: { fontSize: 14, fontWeight: '800' },
   exportSub: { fontSize: 11.5, marginTop: 1 },
 
-  toast: {
-    backgroundColor: Colors.heroDark,
-    paddingVertical: 9,
-    paddingHorizontal: 14,
-    borderRadius: Radius.full,
-    alignSelf: 'center',
+  toastOverlay: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 50,
+    elevation: 12,
   },
-  toastText: { color: '#FFF', fontSize: 12.5, fontWeight: '700' },
+  toast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    maxWidth: '94%',
+    backgroundColor: Colors.heroDark,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    shadowColor: '#020617',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 10,
+  },
+  toastText: { color: '#FFF', fontSize: 13, fontWeight: '700', flexShrink: 1 },
 
   summaryCard: {
     flexDirection: 'row',

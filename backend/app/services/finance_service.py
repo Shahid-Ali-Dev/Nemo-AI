@@ -42,11 +42,23 @@ ESTIMATE_KEY_TO_CATEGORY = {
 }
 
 
-CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+CURRENCY_SYMBOLS = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "CAD": "CA$",
+    "AUD": "A$",
+    "SGD": "S$",
+    "AED": "AED ",
+    "JPY": "¥",
+    "CHF": "CHF ",
+}
 
 
 def _sym(currency: str | None) -> str:
-    return CURRENCY_SYMBOLS.get((currency or "INR").upper(), "₹")
+    code = (currency or "INR").strip().upper()
+    return CURRENCY_SYMBOLS.get(code, "₹")
 
 
 def _parse_json(val, default):

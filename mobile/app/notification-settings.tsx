@@ -1,6 +1,7 @@
 // mobile/app/notification-settings.tsx
 import React, { useCallback, useState } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -44,7 +45,9 @@ export default function NotificationSettingsScreen() {
   const { colors, isDark } = useTheme();
   const { prefs, schedule, customReminders, fetchPrefs, updatePrefs, updateSchedule } =
     useNotificationStore();
-  const [permStatus, setPermStatus] = useState<string>('checking');
+  const [permStatus, setPermStatus] = useState<string>(() =>
+    Platform.OS === 'web' ? 'web' : 'checking'
+  );
   const [toast, setToast] = useState('');
 
   const showToast = (msg: string) => {
@@ -121,6 +124,8 @@ export default function NotificationSettingsScreen() {
                 ? 'Device push alerts enabled'
                 : permStatus === 'web'
                 ? 'In-app Notification Center active'
+                : permStatus === 'checking'
+                ? 'Checking alert status...'
                 : 'Enable push alerts for background reminders'}
             </Text>
             <Text style={[styles.statusSub, { color: colors.textMuted }]}>

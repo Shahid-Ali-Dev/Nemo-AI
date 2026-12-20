@@ -46,7 +46,17 @@ export default function SignupScreen() {
     }
     try {
       setLoading(true);
-      await register(fullName.trim(), email.trim(), password);
+      const res = await register(fullName.trim(), email.trim(), password);
+      if (res.requiresVerification) {
+        router.push({
+          pathname: '/(auth)/verify-email',
+          params: {
+            email: res.email,
+            cooldown: String(res.resendCooldownSeconds || 60),
+          },
+        } as any);
+        return;
+      }
       if (pendingOnboarding) {
         const updatedUser = await syncToBackend(true);
         useAuthStore.getState().setUser(updatedUser);

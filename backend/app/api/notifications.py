@@ -1,9 +1,19 @@
 # backend/app/api/notifications.py
 import json
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from app.core.security import get_current_user_id
+from app.api.auth import USER_SELECT_COLS, serialize_user
+from app.core.config import settings
+from app.core.security import get_current_user_id, verify_password
 from app.db.database import get_pool
+from app.services.email_service import (
+    issue_email_code,
+    send_delete_account_code_email,
+    send_deletion_cancelled_email,
+    send_deletion_scheduled_email,
+    verify_email_code,
+)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -21,6 +31,11 @@ class ProfileUpdateIn(BaseModel):
     currency: str = Field(default="INR", min_length=3, max_length=5)
     convert_amounts: bool = False
     fx_rate: float | None = Field(default=None, gt=0, le=10000)
+
+
+class ScheduleDeleteIn(BaseModel):
+    password: str | None = None
+    code: str | None = None
 
 
 @router.get("/notifications")
@@ -141,10 +156,10 @@ async def update_profile(
                 )
 
             row = await conn.fetchrow(
-                """
+                f"""
                 UPDATE users SET full_name = $2, currency = $3, updated_at = NOW()
                 WHERE id = $1
-                RETURNING id, email, full_name, currency, onboarding_completed, onboarding_step, is_guest
+                RETURNING {USER_SELECT_COLS}
                 """,
                 user_id,
                 payload.full_name.strip(),
@@ -154,15 +169,138 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="User not found.")
     return {
         "converted": should_convert,
-        "user": {
-            "id": str(row["id"]),
-            "email": row["email"],
-            "full_name": row["full_name"],
-            "currency": row["currency"],
-            "onboarding_completed": row["onboarding_completed"],
-            "onboarding_step": row["onboarding_step"],
-            "is_guest": bool(row["is_guest"]),
-        }
+        "user": serialize_user(row),
+    }
+
+
+@router.post("/account/request-delete-code")
+async def request_delete_code(user_id: str = Depends(get_current_user_id)):
+    """Sends a 6-digit confirmation code via Brevo for scheduling account deletion."""
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        user = await conn.fetchrow(
+            "SELECT id, email, full_name, is_guest FROM users WHERE id = $1",
+            user_id,
+        )
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if bool(user["is_guest"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Guest demo accounts can be deleted immediately.",
+            )
+        code = await issue_email_code(
+            conn,
+            email=user["email"],
+            purpose="delete_account",
+            user_id=str(user["id"]),
+            enforce_cooldown=True,
+        )
+
+    grace_days = int(settings.ACCOUNT_DELETE_GRACE_DAYS or 30)
+    await send_delete_account_code_email(user["email"], user["full_name"], code, grace_days)
+    return {
+        "sent": True,
+        "email": user["email"],
+        "message": f"Sent a 6-digit confirmation code to {user['email']}.",
+    }
+
+
+@router.post("/account/schedule-deletion")
+async def schedule_account_deletion(
+    payload: ScheduleDeleteIn,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Schedules account deletion after a 30-day grace period, verified by password or email code."""
+    grace_days = int(settings.ACCOUNT_DELETE_GRACE_DAYS or 30)
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        user = await conn.fetchrow(
+            f"SELECT password_hash, {USER_SELECT_COLS} FROM users WHERE id = $1",
+            user_id,
+        )
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if bool(user["is_guest"]):
+            await conn.execute("DELETE FROM users WHERE id = $1", user_id)
+            return {"deleted": True, "scheduled": False}
+
+        has_pw = bool(user["has_password"])
+        verified = False
+        if payload.code and "".join(ch for ch in payload.code if ch.isdigit()):
+            await verify_email_code(
+                conn,
+                email=user["email"],
+                purpose="delete_account",
+                code=payload.code,
+            )
+            verified = True
+        elif has_pw and payload.password:
+            if not verify_password(payload.password, user["password_hash"]):
+                raise HTTPException(status_code=401, detail="Incorrect password. Please try again.")
+            verified = True
+
+        if not verified:
+            msg = (
+                "Enter your password (or request an email verification code) to schedule deletion."
+                if has_pw
+                else "Request and enter the 6-digit email confirmation code to schedule deletion."
+            )
+            raise HTTPException(status_code=400, detail=msg)
+
+        now = datetime.now(timezone.utc)
+        scheduled_for = now + timedelta(days=grace_days)
+        updated = await conn.fetchrow(
+            f"""
+            UPDATE users
+            SET deletion_requested_at = $2,
+                deletion_scheduled_for = $3,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING {USER_SELECT_COLS}
+            """,
+            user_id,
+            now,
+            scheduled_for,
+        )
+
+    await send_deletion_scheduled_email(
+        updated["email"], updated["full_name"], scheduled_for, grace_days
+    )
+    return {
+        "scheduled": True,
+        "grace_days": grace_days,
+        "deletion_scheduled_for": scheduled_for.isoformat(),
+        "user": serialize_user(updated),
+        "message": (
+            f"Account scheduled for deletion on {scheduled_for.strftime('%b %d, %Y')}. "
+            "Log back in anytime before then to restore it."
+        ),
+    }
+
+
+@router.post("/account/cancel-deletion")
+async def cancel_account_deletion(user_id: str = Depends(get_current_user_id)):
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        updated = await conn.fetchrow(
+            f"""
+            UPDATE users
+            SET deletion_requested_at = NULL,
+                deletion_scheduled_for = NULL,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING {USER_SELECT_COLS}
+            """,
+            user_id,
+        )
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found.")
+    await send_deletion_cancelled_email(updated["email"], updated["full_name"])
+    return {
+        "cancelled": True,
+        "user": serialize_user(updated),
+        "message": "Account deletion cancelled. Your data is safe!",
     }
 
 
@@ -170,5 +308,13 @@ async def update_profile(
 async def delete_account(user_id: str = Depends(get_current_user_id)):
     pool = get_pool()
     async with pool.acquire() as conn:
+        is_guest = await conn.fetchval("SELECT is_guest FROM users WHERE id = $1", user_id)
+        if is_guest is None:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if not bool(is_guest):
+            raise HTTPException(
+                status_code=400,
+                detail="Please use scheduled account deletion with password or email verification.",
+            )
         await conn.execute("DELETE FROM users WHERE id = $1", user_id)
     return {"deleted": True}

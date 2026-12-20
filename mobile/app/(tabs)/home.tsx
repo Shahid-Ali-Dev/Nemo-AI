@@ -23,6 +23,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  Download,
   Eye,
   EyeOff,
   FileText,
@@ -42,6 +43,7 @@ import { TrendChart } from '../../src/components/TrendChart';
 import { DashboardSkeleton } from '../../src/components/SkeletonCard';
 import { HealthScoreCard } from '../../src/components/HealthScoreCard';
 import { AffordabilityModal } from '../../src/components/AffordabilityModal';
+import { DashboardExportModal } from '../../src/components/DashboardExportModal';
 import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
 import { buildAutomatedAlerts, useNotificationStore } from '../../src/store/notificationStore';
@@ -72,11 +74,28 @@ export default function DashboardScreen() {
   const hideBalances = useAppPrefsStore((s) => s.hideBalancesDefault);
   const setHideBalancesDefault = useAppPrefsStore((s) => s.setHideBalancesDefault);
   const user = useAuthStore((s) => s.user);
-  const { dashboard, trends, loading, syncing, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
+  const consumeAuthNotice = useAuthStore((s) => s.consumeAuthNotice);
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      const msg = consumeAuthNotice();
+      if (msg) setRestoredNotice(msg);
+    }, [consumeAuthNotice])
+  );
+  const { dashboard, trends, loading, syncing, loadingMonth, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
     useFinanceStore();
   const { prefs, schedule, customReminders, readIds, fetchPrefs } = useNotificationStore();
   const [affordOpen, setAffordOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [basisInfoOpen, setBasisInfoOpen] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
+  const handleSelectMonth = useCallback(
+    (mk: string) => {
+      setSelectedMonth(mk);
+    },
+    [setSelectedMonth]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -105,6 +124,9 @@ export default function DashboardScreen() {
   const recurringTotal = recurringList.reduce((acc, t) => acc + t.amount, 0);
   const currentMonth = getCurrentMonthKey();
   const isCurrentMonth = selectedMonth === currentMonth;
+  const isSwitchingMonth = Boolean(
+    loadingMonth && loadingMonth === selectedMonth && dashboard && dashboard.month_key !== selectedMonth
+  );
 
   const totalIncome = s?.total_income || 0;
   const totalExpenses = s?.total_expenses || 0;
@@ -267,6 +289,28 @@ export default function DashboardScreen() {
         }
       >
         {/* Top Greeting Header */}
+        {restoredNotice ? (
+          <Pressable
+            onPress={() => setRestoredNotice(null)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+              backgroundColor: colors.successSoft,
+              borderColor: colors.success,
+              borderWidth: 1,
+              borderRadius: Radius.md,
+              paddingHorizontal: 13,
+              paddingVertical: 10,
+              marginBottom: 10,
+            }}
+          >
+            <CheckCircle2 size={16} color={colors.success} />
+            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: colors.heroDark }}>
+              {restoredNotice}
+            </Text>
+          </Pressable>
+        ) : null}
         <View style={styles.topBar}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.eyebrow, { color: colors.textMuted }]}>{getTimeOfDayGreeting().toUpperCase()}</Text>
@@ -334,7 +378,7 @@ export default function DashboardScreen() {
           </View>
         </View>
 
-        {/* Month Switcher Row with inline zero-shift syncing badge */}
+        {/* Month Switcher Row with Export button replacing the syncing pill (zero extra row) */}
         <View style={styles.monthRow}>
           <View style={[styles.monthBar, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <Pressable
@@ -346,7 +390,16 @@ export default function DashboardScreen() {
             >
               <ChevronLeft size={16} color={colors.heroDark} />
             </Pressable>
-            <Text style={[styles.monthLabel, { color: colors.heroDark }]}>{formatMonthLabel(selectedMonth, 'long')}</Text>
+            <View style={styles.monthLabelWrap}>
+              {isSwitchingMonth ? (
+                <ActivityIndicator size={11} color={colors.primary} />
+              ) : null}
+              <Text style={[styles.monthLabel, { color: colors.heroDark }]} numberOfLines={1}>
+                {isSwitchingMonth
+                  ? `Loading ${formatMonthLabel(selectedMonth, 'short')}...`
+                  : formatMonthLabel(selectedMonth, 'long')}
+              </Text>
+            </View>
             <Pressable
               style={[styles.monthNavBtn, { backgroundColor: colors.surfaceMuted }, isCurrentMonth && { opacity: 0.35 }]}
               disabled={isCurrentMonth}
@@ -359,13 +412,55 @@ export default function DashboardScreen() {
             </Pressable>
           </View>
 
-          {syncing && dashboard ? (
-            <View style={[styles.syncPill, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
-              <ActivityIndicator size={10} color={colors.primary} />
-              <Text style={[styles.syncText, { color: colors.primaryDark }]}>Syncing</Text>
-            </View>
-          ) : null}
+          <Pressable
+            style={({ pressed }) => [
+              styles.exportPill,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: colors.bannerTealBorder,
+              },
+              pressed && { opacity: 0.8 },
+            ]}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              setExportOpen(true);
+            }}
+            accessibilityLabel="Export detailed dashboard report"
+          >
+            {syncing && dashboard ? (
+              <ActivityIndicator size={12} color={colors.primary} />
+            ) : (
+              <Download size={13} color={colors.primaryDark} />
+            )}
+            <Text style={[styles.exportPillText, { color: colors.primaryDark }]}>Export</Text>
+          </Pressable>
         </View>
+
+        {exportNotice ? (
+          <Pressable
+            onPress={() => setExportNotice(null)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+              backgroundColor: exportNotice.tone === 'success' ? colors.successSoft : colors.dangerSoft,
+              borderColor: exportNotice.tone === 'success' ? colors.success : colors.danger,
+              borderWidth: 1,
+              borderRadius: Radius.md,
+              paddingHorizontal: 13,
+              paddingVertical: 9,
+            }}
+          >
+            {exportNotice.tone === 'success' ? (
+              <CheckCircle2 size={15} color={colors.success} />
+            ) : (
+              <AlertTriangle size={15} color={colors.danger} />
+            )}
+            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: colors.heroDark }}>
+              {exportNotice.msg}
+            </Text>
+          </Pressable>
+        ) : null}
 
         {/* Error Retry Banner */}
         {error ? (
@@ -373,6 +468,16 @@ export default function DashboardScreen() {
             <AlertTriangle size={16} color={colors.danger} />
             <Text style={styles.errorText}>{error} Tap to retry.</Text>
           </Pressable>
+        ) : null}
+
+        {/* Slim subtle loading strip when fetching an uncached month (zero freeze feel) */}
+        {isSwitchingMonth ? (
+          <View style={[styles.loadingStrip, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
+            <ActivityIndicator size={12} color={colors.primary} />
+            <Text style={[styles.loadingStripText, { color: colors.primaryDark }]}>
+              Updating dashboard for {formatMonthLabel(selectedMonth, 'long')}...
+            </Text>
+          </View>
         ) : null}
 
         {/* Flagship Aurora Hero Balance Card */}
@@ -385,6 +490,7 @@ export default function DashboardScreen() {
               shadowColor: colors.heroShadowColor,
               shadowOpacity: isDark ? 0.34 : 0.13,
               elevation: isDark ? 9 : 4,
+              opacity: isSwitchingMonth ? 0.62 : 1,
             },
           ]}
         >
@@ -979,7 +1085,9 @@ export default function DashboardScreen() {
               data={trends.months}
               currency={currency}
               masked={hideBalances}
-              onSelectMonth={(mk) => setSelectedMonth(mk)}
+              selectedMonth={selectedMonth}
+              loadingMonth={isSwitchingMonth ? loadingMonth : null}
+              onSelectMonth={handleSelectMonth}
             />
           </View>
         ) : null}
@@ -1191,6 +1299,19 @@ export default function DashboardScreen() {
         onClose={() => setAffordOpen(false)}
         onAskNemo={askNemoPrompt}
       />
+
+      <DashboardExportModal
+        visible={exportOpen}
+        monthKey={selectedMonth}
+        dashboard={dashboard}
+        onClose={() => setExportOpen(false)}
+        onExported={(msg, tone) => {
+          setExportNotice({ msg, tone });
+          setTimeout(() => {
+            setExportNotice((prev) => (prev?.msg === msg ? null : prev));
+          }, 4000);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -1266,18 +1387,36 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  monthLabel: { fontSize: 12.5, fontWeight: '800', color: Colors.heroDark, minWidth: 108, textAlign: 'center' },
-
-  syncPill: {
+  monthLabelWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
+    justifyContent: 'center',
+    gap: 6,
+    minWidth: 112,
+  },
+  monthLabel: { fontSize: 12.5, fontWeight: '800', color: Colors.heroDark, textAlign: 'center' },
+  loadingStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
     borderRadius: Radius.full,
     borderWidth: 1,
   },
-  syncText: { fontSize: 11, fontWeight: '700' },
+  loadingStripText: { fontSize: 11.5, fontWeight: '700' },
+
+  exportPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+  },
+  exportPillText: { fontSize: 12.5, fontWeight: '800' },
 
   errorBanner: {
     flexDirection: 'row',

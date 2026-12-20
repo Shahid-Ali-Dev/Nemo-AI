@@ -24,6 +24,16 @@ export const NEMO_VOICE_OPTIONS: {
 
 export type VoiceSttMode = 'fast' | 'whisper';
 
+export interface SavedDocAttachmentRef {
+  id: string;
+  original_name: string;
+  mime_type: string;
+  file_size: number;
+  url: string;
+  resource_type: string;
+  summary?: string;
+}
+
 interface AppPrefsState {
   themeMode: ThemeMode;
   hideBalancesDefault: boolean;
@@ -32,6 +42,7 @@ interface AppPrefsState {
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   pendingLiveSessionId: string | null;
+  pendingSavedDoc: SavedDocAttachmentRef | null;
   setThemeMode: (mode: ThemeMode) => void;
   setHideBalancesDefault: (val: boolean) => void;
   setNemoVoice: (voice: NemoVoiceId) => void;
@@ -40,6 +51,8 @@ interface AppPrefsState {
   setHapticsEnabled: (val: boolean) => void;
   setPendingLiveSessionId: (id: string | null) => void;
   consumePendingLiveSessionId: () => string | null;
+  setPendingSavedDoc: (doc: SavedDocAttachmentRef | null) => void;
+  consumePendingSavedDoc: () => SavedDocAttachmentRef | null;
 }
 
 export const useAppPrefsStore = create<AppPrefsState>()(
@@ -52,6 +65,7 @@ export const useAppPrefsStore = create<AppPrefsState>()(
       soundEnabled: true,
       hapticsEnabled: true,
       pendingLiveSessionId: null,
+      pendingSavedDoc: null,
       setThemeMode: (themeMode) => set({ themeMode }),
       setHideBalancesDefault: (hideBalancesDefault) => set({ hideBalancesDefault }),
       setNemoVoice: (nemoVoice) => set({ nemoVoice }),
@@ -63,6 +77,12 @@ export const useAppPrefsStore = create<AppPrefsState>()(
         const id = get().pendingLiveSessionId;
         if (id) set({ pendingLiveSessionId: null });
         return id;
+      },
+      setPendingSavedDoc: (pendingSavedDoc) => set({ pendingSavedDoc }),
+      consumePendingSavedDoc: () => {
+        const doc = get().pendingSavedDoc;
+        if (doc) set({ pendingSavedDoc: null });
+        return doc;
       },
     }),
     {

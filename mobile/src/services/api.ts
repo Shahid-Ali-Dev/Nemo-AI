@@ -122,16 +122,19 @@ export async function apiRequest<T>(
         }
       }
     }
-    const err = new Error(serverMsg) as Error & { status?: number };
+    const err = new Error(serverMsg) as Error & { status?: number; data?: any };
     err.status = 401;
+    err.data = data;
     throw err;
   }
 
   if (!response.ok) {
     const err = new Error(data.detail || `Request failed (${response.status})`) as Error & {
       status?: number;
+      data?: any;
     };
     err.status = response.status;
+    err.data = data;
     throw err;
   }
   return data as T;

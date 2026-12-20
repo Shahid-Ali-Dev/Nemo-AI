@@ -12,6 +12,11 @@ CREATE TABLE IF NOT EXISTS users (
     onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE,
     onboarding_step INT NOT NULL DEFAULT 0,
     is_guest BOOLEAN NOT NULL DEFAULT FALSE,
+    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    has_password BOOLEAN NOT NULL DEFAULT TRUE,
+    auth_provider TEXT NOT NULL DEFAULT 'email',
+    deletion_requested_at TIMESTAMPTZ,
+    deletion_scheduled_for TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -125,3 +130,17 @@ CREATE TABLE IF NOT EXISTS uploaded_documents (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_uploaded_documents_user ON uploaded_documents(user_id, created_at DESC);
+
+-- 9. Email Verification, Password Reset & Deletion Confirmation Codes (hashed)
+CREATE TABLE IF NOT EXISTS email_verification_codes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('verify_email', 'reset_password', 'delete_account')),
+    code_hash TEXT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_evc_email_purpose ON email_verification_codes(email, purpose, created_at DESC);

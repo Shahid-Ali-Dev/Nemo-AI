@@ -2,11 +2,15 @@
 import asyncio
 import json
 import logging
+import re
+import uuid
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from app.core.security import get_current_user_id
 from app.db.database import get_pool
 from app.services.agent_service import run_nemo_agent
+from app.api.documents import clean_doc_summary, format_doc_display_name
 from app.services.cloudinary_service import is_cloudinary_configured, upload_bytes_to_cloudinary
 from app.services.pdf_service import analyze_chat_attachment
 from app.services.voice_service import (
@@ -18,6 +22,16 @@ from app.services.voice_service import (
 
 logger = logging.getLogger("nemo.chat")
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+
+def _ensure_uuid(value: str, label: str = "message ID") -> str:
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid {label}. Please wait for the message to finish saving and try again.",
+        )
 
 
 class ChatMessageIn(BaseModel):
@@ -39,6 +53,25 @@ class UndoActionIn(BaseModel):
     action_index: int = Field(ge=0)
 
 
+def _strip_markdown_preview(text: str | None) -> str:
+    """Turn stored Markdown chat replies into crisp single-line plain-text previews."""
+    if not text:
+        return ""
+    s = str(text)
+    # Remove markdown table separator lines
+    s = re.sub(r"(?m)^\|?[\s:\-|]{3,}\|?\s*$", " ", s)
+    # Remove blockquote / heading markers and list prefixes
+    s = re.sub(r"(?m)^\s*(?:>{1,3}|#{1,6}|[-*•]|\d+[.)])\s+", "", s)
+    # Unwrap bold, italic, inline code, links
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"(\*\*|__|`|\*)", "", s)
+    # Replace table pipes with subtle separators
+    s = s.replace("|", " · ")
+    # Collapse whitespace and trim stray leading/trailing separators
+    s = re.sub(r"\s+", " ", s).strip(" ·-")
+    return s
+
+
 async def _ensure_session(conn, user_id: str, session_id: str | None, first_msg: str) -> str:
     if session_id:
         exists = await conn.fetchval(
@@ -47,7 +80,8 @@ async def _ensure_session(conn, user_id: str, session_id: str | None, first_msg:
         if exists:
             return str(exists)
 
-    clean_title = first_msg.strip()[:46] + ("..." if len(first_msg.strip()) > 46 else "")
+    clean_first = _strip_markdown_preview(first_msg)
+    clean_title = clean_first[:46] + ("..." if len(clean_first) > 46 else "")
     row = await conn.fetchrow(
         "INSERT INTO chat_sessions (user_id, title) VALUES ($1, $2) RETURNING id",
         user_id,
@@ -75,8 +109,8 @@ async def list_sessions(user_id: str = Depends(get_current_user_id)):
         "sessions": [
             {
                 "id": str(r["id"]),
-                "title": r["title"],
-                "last_message": r["last_message"] or "",
+                "title": _strip_markdown_preview(r["title"]) or "Chat with Nemo",
+                "last_message": _strip_markdown_preview(r["last_message"]),
                 "updated_at": r["updated_at"].isoformat(),
             }
             for r in rows
@@ -201,11 +235,12 @@ async def _process_turn(
             "SELECT COUNT(*) FROM chat_messages WHERE session_id = $1", active_session
         )
         if msg_count == 0:
-            clean_title = text.strip()[:46] + ("..." if len(text.strip()) > 46 else "")
+            clean_first = _strip_markdown_preview(text)
+            clean_title = clean_first[:46] + ("..." if len(clean_first) > 46 else "")
             await conn.execute(
                 "UPDATE chat_sessions SET title = $2, updated_at = NOW() WHERE id = $1",
                 active_session,
-                clean_title,
+                clean_title or "Chat with Nemo",
             )
 
         user_row = await conn.fetchrow(
@@ -406,7 +441,7 @@ async def send_attachment_message(
                     uploaded["url"],
                     uploaded["public_id"],
                     uploaded["resource_type"],
-                    extracted[:220],
+                    clean_doc_summary(extracted)[:220],
                 )
         except Exception as exc:
             logger.warning("Chat attachment Cloudinary upload failed: %s", exc)
@@ -431,6 +466,100 @@ async def send_attachment_message(
     )
 
 
+class AskSavedDocIn(BaseModel):
+    session_id: str | None = None
+    document_id: str
+    message: str = ""
+    speak: bool = False
+    voice: str | None = None
+
+
+@router.post("/ask-saved-document")
+async def ask_saved_document(
+    payload: AskSavedDocIn,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Ask Nemo about an already-saved document without re-uploading or duplicating it."""
+    doc_id = _ensure_uuid(payload.document_id, "document ID")
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        doc_row = await conn.fetchrow(
+            """
+            SELECT id, purpose, original_name, mime_type, file_size,
+                   cloudinary_url, cloudinary_public_id, resource_type, summary, created_at
+            FROM uploaded_documents
+            WHERE id = $1 AND user_id = $2
+            """,
+            doc_id,
+            user_id,
+        )
+    if not doc_row:
+        raise HTTPException(status_code=404, detail="Saved document not found.")
+
+    raw_mime = (doc_row["mime_type"] or "application/pdf").lower()
+    is_image = raw_mime.startswith("image/") or doc_row["resource_type"] == "image"
+    display_name = format_doc_display_name(
+        doc_row["original_name"], doc_row["purpose"], doc_row["summary"], doc_row["created_at"]
+    )
+    user_prompt = (payload.message or "").strip()
+    display_text = user_prompt or (
+        f"Analyze this {'image' if is_image else 'PDF document'} ({display_name}) and tell me the key details."
+    )
+
+    # Read actual document bytes from the existing cloud URL so Nemo inspects the real file
+    extracted = ""
+    cloud_url = (doc_row["cloudinary_url"] or "").strip()
+    if cloud_url:
+        try:
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                dl = await client.get(cloud_url)
+            if dl.status_code == 200 and dl.content and len(dl.content) >= 32:
+                extracted = await asyncio.to_thread(
+                    analyze_chat_attachment,
+                    dl.content,
+                    raw_mime,
+                    display_name,
+                    user_prompt,
+                )
+        except Exception as exc:
+            logger.warning("Saved document live read failed for %s: %s", doc_id, str(exc)[:140])
+
+    if not extracted:
+        extracted = clean_doc_summary(doc_row["summary"]) or (
+            f"Saved document titled '{display_name}' ({raw_mime})."
+        )
+
+    # Reuse the exact existing Cloudinary asset — zero duplicate uploads or DB rows
+    attachment_meta = {
+        "id": str(doc_row["id"]),
+        "original_name": display_name,
+        "mime_type": raw_mime,
+        "size": int(doc_row["file_size"] or 0),
+        "resource_type": doc_row["resource_type"] or ("image" if is_image else "raw"),
+        "url": cloud_url,
+        "public_id": doc_row["cloudinary_public_id"] or "",
+        "storage": "cloudinary",
+    }
+
+    agent_prompt = (
+        f"[USER ATTACHED SAVED {'IMAGE' if is_image else 'PDF'}: {display_name}]\n"
+        f"EXTRACTED FACTS FROM ATTACHMENT:\n{extracted}\n\n"
+        f"USER MESSAGE: {display_text}\n\n"
+        f"Answer directly using these exact attachment details alongside the user's live financial snapshot. "
+        f"If the user asked to log it as an expense/income, use `log_transaction`; otherwise answer clearly and concisely."
+    )
+
+    return await _process_turn(
+        user_id,
+        payload.session_id or None,
+        display_text,
+        payload.speak,
+        voice=payload.voice,
+        attachments=[attachment_meta],
+        agent_input_override=agent_prompt,
+    )
+
+
 @router.post("/messages/{message_id}/regenerate")
 async def regenerate_message(
     message_id: str,
@@ -439,6 +568,7 @@ async def regenerate_message(
     user_id: str = Depends(get_current_user_id),
 ):
     """Deletes the selected assistant reply (and newer replies in the branch) and generates a fresh answer."""
+    message_id = _ensure_uuid(message_id)
     pool = get_pool()
     async with pool.acquire() as conn:
         target = await conn.fetchrow(
@@ -534,6 +664,7 @@ async def edit_user_message(
     user_id: str = Depends(get_current_user_id),
 ):
     """Edits a user message, trims subsequent messages in the branch, and generates a fresh Nemo reply."""
+    message_id = _ensure_uuid(message_id)
     clean_text = payload.content.strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
@@ -642,6 +773,7 @@ async def edit_user_message_multipart(
     user_id: str = Depends(get_current_user_id),
 ):
     """Edits a user message AND optionally adds, replaces, or removes its image/PDF attachment."""
+    message_id = _ensure_uuid(message_id)
     clean_text = content.strip()
     new_att: dict | None = None
     extracted_note = ""
@@ -725,7 +857,7 @@ async def edit_user_message_multipart(
                         uploaded["url"],
                         uploaded["public_id"],
                         uploaded["resource_type"],
-                        extracted_note[:220],
+                        clean_doc_summary(extracted_note)[:220],
                     )
             except Exception as exc:
                 logger.warning("Edited chat attachment Cloudinary upload failed: %s", exc)
@@ -852,6 +984,7 @@ async def undo_agent_action(
 ):
     from datetime import date as _date
 
+    message_id = _ensure_uuid(message_id)
     pool = get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(

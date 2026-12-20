@@ -96,10 +96,12 @@ export interface TrendsData {
 
 interface FinanceState {
   dashboard: DashboardData | null;
+  dashboardByMonth: Record<string, DashboardData>;
   trends: TrendsData | null;
   transactions: TransactionItem[];
   loading: boolean;
   syncing: boolean;
+  loadingMonth: string | null;
   error: string | null;
   selectedMonth: string;
 
@@ -119,6 +121,8 @@ interface FinanceState {
   deleteGoal: (id: string) => Promise<void>;
 }
 
+let _dashboardReqSeq = 0;
+
 const currentMonthKey = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -128,26 +132,37 @@ export const useFinanceStore = create<FinanceState>()(
   persist(
     (set, get) => ({
       dashboard: null,
+      dashboardByMonth: {},
       trends: null,
       transactions: [],
       loading: false,
       syncing: false,
+      loadingMonth: null,
       error: null,
       selectedMonth: currentMonthKey(),
 
-      reset: () =>
+      reset: () => {
+        _dashboardReqSeq += 1;
         set({
           dashboard: null,
+          dashboardByMonth: {},
           trends: null,
           transactions: [],
           loading: false,
           syncing: false,
+          loadingMonth: null,
           error: null,
           selectedMonth: currentMonthKey(),
-        }),
+        });
+      },
 
       setSelectedMonth: (month) => {
-        set({ selectedMonth: month });
+        const cached = get().dashboardByMonth[month];
+        set({
+          selectedMonth: month,
+          error: null,
+          ...(cached ? { dashboard: cached } : {}),
+        });
         get().fetchDashboard(month);
       },
 
@@ -155,13 +170,38 @@ export const useFinanceStore = create<FinanceState>()(
         const token = await getStoredToken();
         if (!token) return;
         const targetMonth = month || get().selectedMonth;
-        const hasCache = Boolean(get().dashboard);
-        set({ loading: !hasCache, syncing: hasCache, error: null });
+        const cachedForTarget = get().dashboardByMonth[targetMonth];
+        const hasAny = Boolean(get().dashboard);
+        const reqId = ++_dashboardReqSeq;
+
+        set({
+          loading: !hasAny && !cachedForTarget,
+          syncing: hasAny || Boolean(cachedForTarget),
+          loadingMonth: targetMonth,
+          error: null,
+        });
         try {
           const data = await apiRequest<DashboardData>(`/api/finance/dashboard?month=${targetMonth}`);
-          set({ dashboard: data, loading: false, syncing: false });
+          // Drop stale responses from earlier rapid month taps
+          if (reqId !== _dashboardReqSeq) return;
+          set((s) => ({
+            dashboard: data,
+            dashboardByMonth: {
+              ...s.dashboardByMonth,
+              [targetMonth]: data,
+            },
+            loading: false,
+            syncing: false,
+            loadingMonth: null,
+          }));
         } catch (err: any) {
-          set({ error: err.message || 'Could not load dashboard.', loading: false, syncing: false });
+          if (reqId !== _dashboardReqSeq) return;
+          set({
+            error: err.message || 'Could not load dashboard.',
+            loading: false,
+            syncing: false,
+            loadingMonth: null,
+          });
         }
       },
 

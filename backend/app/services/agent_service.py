@@ -1,4 +1,5 @@
 # backend/app/services/agent_service.py
+import ast
 import asyncio
 import calendar
 import json
@@ -12,11 +13,100 @@ from app.services.finance_service import compute_financial_snapshot
 
 logger = logging.getLogger("nemo.agent")
 
-CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+CURRENCY_SYMBOLS = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "CAD": "CA$",
+    "AUD": "A$",
+    "SGD": "S$",
+    "AED": "AED ",
+    "JPY": "¥",
+    "CHF": "CHF ",
+}
 
 
 def _sym(currency: str | None) -> str:
-    return CURRENCY_SYMBOLS.get((currency or "INR").upper(), "₹")
+    code = (currency or "INR").strip().upper()
+    return CURRENCY_SYMBOLS.get(code, "₹")
+
+
+_INLINE_TOOL_ALIASES = {
+    "add_transaction": "log_transaction",
+    "record_transaction": "log_transaction",
+    "create_transaction": "log_transaction",
+    "log_expense": "log_transaction",
+    "log_income": "log_transaction",
+    "log_transaction": "log_transaction",
+    "set_budget": "update_category_budget",
+    "upsert_budget": "update_category_budget",
+    "update_budget": "update_category_budget",
+    "update_category_budget": "update_category_budget",
+    "create_goal": "create_or_update_savings_goal",
+    "add_goal": "create_or_update_savings_goal",
+    "create_or_update_savings_goal": "create_or_update_savings_goal",
+    "check_affordability": "check_affordability",
+    "delete_transaction": "delete_transaction",
+    "auto_plan_budgets": "auto_plan_budgets",
+    "audit_subscriptions": "audit_subscriptions",
+}
+
+_INLINE_TOOL_CALL_RE = re.compile(
+    r"(?:tool\s*:\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)|<function=([a-zA-Z_][a-zA-Z0-9_]*)>\s*(\{.*?\})\s*</function>)",
+    flags=re.DOTALL | re.IGNORECASE,
+)
+
+
+def _safe_parse_call_kwargs(raw_args: str) -> dict:
+    """Parse Python-style keyword arguments (e.g. amount=2000.0, category='Food') safely via AST."""
+    parsed: dict = {}
+    try:
+        expr = ast.parse(f"f({raw_args})", mode="eval").body
+        if isinstance(expr, ast.Call):
+            for kw in expr.keywords:
+                if kw.arg:
+                    try:
+                        parsed[kw.arg] = ast.literal_eval(kw.value)
+                    except (ValueError, SyntaxError):
+                        continue
+    except SyntaxError:
+        pass
+    return parsed
+
+
+def _extract_inline_tool_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
+    """Detect and strip leaked text-mode tool calls like tool:add_transaction(...)."""
+    raw = text or ""
+    extracted: list[tuple[str, dict]] = []
+
+    def _collect(match: re.Match) -> str:
+        fn_name = (match.group(1) or match.group(3) or "").strip()
+        raw_args = (match.group(2) or match.group(4) or "").strip()
+        canonical = _INLINE_TOOL_ALIASES.get(fn_name.lower())
+        if canonical:
+            if match.group(4):
+                try:
+                    args = json.loads(raw_args)
+                    if not isinstance(args, dict):
+                        args = {}
+                except json.JSONDecodeError:
+                    args = {}
+            else:
+                args = _safe_parse_call_kwargs(raw_args)
+            if fn_name.lower() == "log_expense" and "type" not in args:
+                args["type"] = "expense"
+            elif fn_name.lower() == "log_income" and "type" not in args:
+                args["type"] = "income"
+            if args:
+                extracted.append((canonical, args))
+        return ""
+
+    cleaned = _INLINE_TOOL_CALL_RE.sub(_collect, raw)
+    # Catch any leftover truncated tool:foo(...) prefix
+    cleaned = re.sub(r"\btool\s*:\s*[a-zA-Z_][a-zA-Z0-9_]*\([^)]*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned, extracted
 
 
 def _extract_followups(text: str) -> tuple[str, list[str]]:
@@ -57,17 +147,165 @@ def _extract_followups(text: str) -> tuple[str, list[str]]:
     return raw, suggestions
 
 
+_TABLE_SEP_RE = re.compile(r"^\|?[\s:\-|]+\|?$")
+_AMOUNT_COL_HEADER_RE = re.compile(
+    r"(?:\b(?:amount|cost|price|total|balance|cap|limit|spent|remaining|delta|diff|difference|savings|target|budget|income|expense|value|pace)\b|[₹$€£])",
+    re.IGNORECASE,
+)
+_NUMERIC_CELL_RE = re.compile(
+    r"^[~≈+\-\u2011\u2013\u2212]?\s*[₹$€£]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|/[a-zA-Z]+)?$"
+)
+_NUM_WITH_NOTE_RE = re.compile(
+    r"^([~≈+\-\u2011\u2013\u2212]?\s*[₹$€£]?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|/[a-zA-Z]+)?)\s*\(([^()]{1,32})\)$"
+)
+_SHORT_PLACEHOLDER_RE = re.compile(r"^(?:—|–|-|n/?a|tbd|none|\$?0|₹?0)$", re.IGNORECASE)
+
+
+def _strip_md_inline(val: str) -> str:
+    return re.sub(r"(\*\*|__|`|\*)", "", val or "").strip()
+
+
+def _normalize_numeric_sign(val: str) -> str:
+    return re.sub(r"[\u2011\u2013\u2212](?=\s*[₹$€£]?\d)", "-", val)
+
+
+def _split_md_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [c.strip() for c in stripped.split("|")]
+
+
+def _is_md_table_sep(line: str) -> bool:
+    s = line.strip()
+    return "-" in s and bool(_TABLE_SEP_RE.match(s))
+
+
+def _sanitize_markdown_tables(text: str) -> str:
+    """Keep numeric/amount columns strictly numeric by moving prose rows to note bullets."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if (
+            "|" in line
+            and i + 1 < len(lines)
+            and _is_md_table_sep(lines[i + 1])
+        ):
+            headers = _split_md_table_row(line)
+            sep_line = lines[i + 1].strip()
+            i += 2
+            rows: list[list[str]] = []
+            while i < len(lines) and "|" in lines[i] and lines[i].strip():
+                if not _is_md_table_sep(lines[i]):
+                    rows.append(_split_md_table_row(lines[i]))
+                i += 1
+
+            # Pad rows to match header column count
+            col_count = len(headers)
+            norm_rows = [r + [""] * max(0, col_count - len(r)) for r in rows]
+
+            # Identify amount/numeric columns (ci > 0) that actually contain numeric values
+            numeric_cols: set[int] = set()
+            for ci in range(1, col_count):
+                hdr_clean = _strip_md_inline(headers[ci])
+                if not _AMOUNT_COL_HEADER_RE.search(hdr_clean):
+                    continue
+                has_numeric = any(
+                    bool(
+                        _NUMERIC_CELL_RE.match(_strip_md_inline(r[ci]))
+                        or _NUM_WITH_NOTE_RE.match(_strip_md_inline(r[ci]))
+                    )
+                    for r in norm_rows
+                )
+                if has_numeric:
+                    numeric_cols.add(ci)
+
+            if not numeric_cols:
+                out.append(line)
+                out.append(sep_line)
+                for r in norm_rows:
+                    out.append("| " + " | ".join(r[:col_count]) + " |")
+                continue
+
+            kept_rows: list[list[str]] = []
+            extracted_notes: list[str] = []
+
+            for r in norm_rows:
+                row = list(r[:col_count])
+                drop_row = False
+                for ci in sorted(numeric_cols):
+                    raw_cell = _normalize_numeric_sign(row[ci].strip())
+                    clean_cell = _strip_md_inline(raw_cell)
+                    if not clean_cell or _SHORT_PLACEHOLDER_RE.match(clean_cell):
+                        continue
+                    if _NUMERIC_CELL_RE.match(clean_cell):
+                        row[ci] = raw_cell
+                        continue
+                    m_note = _NUM_WITH_NOTE_RE.match(clean_cell)
+                    if m_note:
+                        num_part = _normalize_numeric_sign(m_note.group(1).strip())
+                        note_part = m_note.group(2).strip()
+                        row[ci] = num_part
+                        if col_count == 2:
+                            if note_part.lower() not in row[0].lower():
+                                row[0] = f"{row[0].rstrip()} ({note_part})"
+                        else:
+                            label = _strip_md_inline(row[0])
+                            hdr = _strip_md_inline(headers[ci])
+                            extracted_notes.append(f"- **{label}** ({hdr}): {note_part}")
+                        continue
+                    # Non-numeric prose sentence inside an amount column -> move out as a bullet
+                    if len(clean_cell) >= 24 or len(clean_cell.split()) >= 4:
+                        label = _strip_md_inline(row[0])
+                        if label:
+                            extracted_notes.append(f"- **{label}:** {raw_cell}")
+                        else:
+                            extracted_notes.append(f"- {raw_cell}")
+                        drop_row = True
+                        break
+                if not drop_row:
+                    kept_rows.append(row)
+
+            if kept_rows:
+                out.append("| " + " | ".join(headers) + " |")
+                out.append(sep_line)
+                for row in kept_rows:
+                    out.append("| " + " | ".join(row) + " |")
+            if extracted_notes:
+                if kept_rows:
+                    out.append("")
+                out.extend(extracted_notes)
+            continue
+
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def _normalize_reply_markdown(text: str, fast_voice: bool = False) -> str:
     """Clean model spacing quirks and ensure tips/markdown render crisply in chat UI."""
     cleaned = text or ""
-    # Replace narrow/non-breaking spaces that some models emit around ₹ and %
-    cleaned = re.sub(r"[\u00a0\u2009\u200a\u202f]", " ", cleaned)
+    # Replace narrow/em/en/non-breaking spaces that some models emit around ₹, %, and labels
+    cleaned = re.sub(r"[\u00a0\u2000-\u200b\u202f]", " ", cleaned)
     cleaned = re.sub(r"([₹$€£])\s+(\d)", r"\1\2", cleaned)
     cleaned = re.sub(r"(\d)\s+%", r"\1%", cleaned)
     cleaned = re.sub(r"≈\s+", "≈ ", cleaned)
     if not fast_voice:
-        # Turn plain "Tip: ..." lines into styled blockquote callouts
-        cleaned = re.sub(r"(?m)^(?!>)\s*(?:\*\*)?Tip:(?:\*\*)?\s+", "> **Tip:** ", cleaned)
+        # Remove stray empty blockquote lines right before another blockquote line
+        cleaned = re.sub(r"(?m)^>\s*\n+\s*(?=>)", "", cleaned)
+        # Put inline "Tip: ..." onto its own line ONLY when it isn't already starting a blockquote
+        cleaned = re.sub(r"(?m)^((?!>\s*(?:\*\*)?Tip:).+?)[ \t]+(?:\*\*)?Tip:(?:\*\*)?[ \t]+", r"\1\n\n> **Tip:** ", cleaned)
+        cleaned = re.sub(r"(?m)^(?!>)\s*(?:\*\*)?Tip:(?:\*\*)?[ \t]+", "> **Tip:** ", cleaned)
+        # Standardize existing "> Tip:" callouts to "> **Tip:**"
+        cleaned = re.sub(r"(?m)^>\s*(?:\*\*)?Tip:(?:\*\*)?[ \t]+", "> **Tip:** ", cleaned)
+        # Drop any remaining standalone empty ">" lines
+        cleaned = re.sub(r"(?m)^>\s*$\n?", "", cleaned)
+        # Keep amount/numeric table columns strictly numeric (move prose rows to bullets)
+        cleaned = _sanitize_markdown_tables(cleaned)
         # Collapse stray runs of horizontal spaces (keep newlines & table pipes intact)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     return cleaned.strip()
@@ -887,6 +1125,12 @@ async def run_nemo_agent(
         6 if fast_voice else 16,
     )
     history = [{"role": r["role"], "content": r["content"]} for r in reversed(history_rows)]
+    # Avoid duplicating the current user turn (callers insert it into chat_messages before running the agent)
+    if history and history[-1]["role"] == "user" and (
+        history[-1]["content"].strip() == user_message.strip()
+        or user_message.strip().startswith("[USER ")
+    ):
+        history = history[:-1]
 
     # Cross-session memory: last 3 other conversations with their latest user/assistant snippet
     other_threads = await conn.fetch(
@@ -956,15 +1200,27 @@ async def run_nemo_agent(
 - You are talking OUT LOUD in real time like a friendly, playful little companion!
 - Reply in 1–2 short, natural spoken sentences (under 35 words total).
 - NO markdown, NO tables, NO bullet lists, NO headings, NO asterisks, NO emojis.
+- NEVER print tool calls, function names, or code (e.g. never write `tool:add_transaction(...)`). Only invoke native structured tool calls (use `log_transaction` to log expenses/income).
 - Say exact numbers naturally (e.g. "You have 12,400 rupees left this month").
 - Always end cleanly so the user can speak right back."""
         if fast_voice
-        else """CONCISE, SCANNABLE STYLE (keep tokens lean, never truncate):
-- Simple greeting / "who are you": 2–4 friendly sentences, no table.
-- Log/single-budget confirmation: 1–2 crisp lines with updated remaining budget & daily safe spend, optional `> **Tip:**` line, NO table.
-- Auto-plan / multi-category budget setup: 1-line summary with **bold** totals + compact 2-column Markdown table (`| Category | Monthly Cap |`) + one `> **Tip:**` line. Never list multiple categories inline with `|`.
-- Comparisons / debt plans / audits: 1-line headline + compact table (max 5 rows, 2–3 short columns) + 2–4 brief bullets + one `> Tip:` line + one short next-step question.
-- Never write walls of text or repetitive filler. Always finish your thought cleanly.
+        else """HELPFUL, STRUCTURED, SCANNABLE STYLE (never cram metrics onto one line, never truncate):
+- Simple greeting / "who are you": 2–3 friendly sentences + brief bullet list of what you can help with.
+- After logging an expense / income:
+  1. 1-line **confirmation headline** with the exact amount & category.
+  2. Short bullet list (**What changed**): updated category spend vs limit (flag clearly if over budget), overall budget left, safe daily spend across remaining days.
+  3. 1–2 concise **What you can do now** suggestions when relevant (e.g. rebalance an exceeded category, adjust a cap).
+  4. One `> **Tip:** ...` callout on its own line.
+- After creating/updating a goal or budget plan (like saving for a phone or 50/30/20):
+  1. 1-line summary headline with **bold** totals.
+  2. Clear **What changed** bullets or a compact 2-column Markdown table (`| Item | Amount |`) showing every number (target, starting amount, current savings / gap, daily or monthly pace, spending cap vs safe daily spend).
+  3. **What you can do now** (1–2 specific next steps tied to the user's real numbers, e.g. link part of existing savings, set a category cap, trim an over-limit category).
+  4. One `> **Tip:** ...` callout on its own line.
+- Auto-plan / multi-category budget setup: 1-line summary with **bold** totals + compact 2-column Markdown table (`| Category | Monthly Cap |`) + brief **What you can do now** bullets + one `> **Tip:**` line. Never list multiple categories inline with `|`.
+- Affordability checks: 1-line verdict headline + compact 2-column Markdown table (`| Item | Amount ({sym}) |`) with ONLY numeric rows (e.g. current balance, budget remaining, item cost, balance after purchase, goal remaining) + **What this means** bullets for qualitative impacts (like savings goal impact or over-budget status) + **What you can do now** bullets + one `> **Tip:**` line.
+- Health overviews / comparisons / audits: 1-line headline + compact table (max 6 rows, 2–3 short columns) + 3–4 crisp insight bullets + **Next steps** (1–2 concrete moves) + one `> **Tip:**` line.
+- STRICT TABLE RULE: Numeric/amount columns (like `Amount`, `Amount ({sym})`, `Monthly Cap`, `Cost`, `Remaining`, `Balance`) MUST contain ONLY clean numeric values (e.g. `24,300`, `₹18,500`, `-1,500`, `₹1,500/mo`, `12%`). NEVER write sentences, explanations, or prose like `"You'd need an extra..."` inside an amount column — put commentary, goal impact, or status labels like `(over budget)` in the row label or in bullets below the table.
+- Always separate sections with blank lines — never run multiple labels/numbers together on one line.
 
 DYNAMIC FOLLOW-UP CHIPS (REQUIRED IN TEXT CHAT):
 - On the VERY LAST line of every reply, append exactly:
@@ -986,7 +1242,8 @@ ACCURACY & HONESTY RULES:
 - Mention provenance naturally only where helpful (e.g., "estimated income", "based on logged spend so far") — do NOT append `(actual)`, `(derived)`, or `(calculated)` after every row.
 - If logged expenses are tiny vs. income (e.g., <10% of income), qualify the savings rate as "based on logged expenses so far" instead of calling it a 98% savings rate.
 - When user asks about an uploaded PDF/image, answer about **that attachment's contents first** — do not dump the full dashboard snapshot.
-- Invoke the matching tool immediately whenever the user asks to log a transaction, set a budget, manage a goal, update profile numbers, or check affordability.
+- Invoke the matching tool immediately whenever the LATEST user message asks to log a transaction, set a budget, manage a goal, update profile numbers, or check affordability.
+- NEVER re-log a transaction or re-run a mutation from an earlier chat turn when the user is just asking a follow-up question (like "Show my Food budget" or "How much is left?").
 
 {style_block}
 
@@ -999,8 +1256,9 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
     tool_actions: list[dict] = []
     did_mutate_finance = False
     assistant_msg = None
-    voice_primary_model = "llama-3.1-8b-instant" if fast_voice else None
-    max_out = 220 if fast_voice else 1024
+    # Use a fast, tool-capable model in live voice mode (8B instant leaks raw text tool calls).
+    voice_primary_model = "llama-3.3-70b-versatile" if fast_voice else None
+    max_out = 260 if fast_voice else 1024
 
     try:
         first_resp, _used_model = await groq_chat_with_fallback(
@@ -1092,14 +1350,23 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                         "start with 1 crisp summary line using **bold** totals (spending budget & savings target), "
                         "then a compact 2-column Markdown table (`| Category | Monthly Cap |` with a `| --- | ---: |` separator row) "
                         "showing the saved budgets from the tool output, "
-                        "and end with a single `> **Tip:** ...` line. Use normal spaces (no non-breaking spaces)."
+                        "then 2 short **What you can do now** bullets (e.g. adjust a tight cap or link a savings goal), "
+                        "and end with a single `> **Tip:** ...` line on its own line. Use normal spaces (no non-breaking spaces)."
+                        + followup_tail
+                    )
+                elif not fast_voice:
+                    post_instr = (
+                        "Give a clear, well-structured Markdown overview (never cram multiple numbers onto one line): "
+                        "1) 1-line **confirmation headline** stating what was saved/updated; "
+                        "2) Short **What changed** bullets or compact 2-column table with exact updated figures "
+                        "(e.g. spent vs limit & over-budget warning, remaining budget, safe daily spend, or goal target vs current savings & gap/pace); "
+                        "3) 1–2 concise **What you can do now** next-step bullets tailored to the user's real numbers; "
+                        "4) One `> **Tip:** ...` callout on its own line."
                         + followup_tail
                     )
                 else:
                     post_instr = (
-                        "Reply briefly in 1–3 crisp Markdown lines with **bold** key amounts "
-                        "+ one optional `> **Tip:** ...` line. Never list multiple items inline with `|`. No large table."
-                        + followup_tail
+                        "Reply naturally in 1–2 short spoken sentences with the updated balance or key number."
                     )
                 messages.append(
                     {
@@ -1114,13 +1381,28 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                 snapshot = fresh
             except Exception:
                 pass
+        elif not fast_voice and any(a.get("tool") == "check_affordability" for a in tool_actions):
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"FORMAT REMINDER: Present the affordability check with a 1-line verdict headline, "
+                        f"then a compact 2-column Markdown table (`| Item | Amount ({sym}) |` with `| --- | ---: |`) "
+                        f"where EVERY cell in the Amount column contains ONLY a clean number (e.g. `24,300`, `18,500`, `-1,500`). "
+                        f"Do NOT put prose sentences or parenthetical commentary like `(over budget)` inside the Amount column — "
+                        f"put status tags in the Item label and put qualitative impacts (e.g. savings goal impact) in bullets under **What this means**. "
+                        f"On the very last line, append exactly "
+                        f'`<<<FOLLOWUPS: ["short specific user follow-up 1", "follow-up 2", "follow-up 3"]>>>`.'
+                    ),
+                }
+            )
 
         try:
             second_resp, _used_model2 = await groq_chat_with_fallback(
                 messages=messages,
                 primary_model=voice_primary_model,
                 temperature=0.3 if fast_voice else 0.25,
-                max_tokens=180 if fast_voice else 900,
+                max_tokens=180 if fast_voice else 1150,
             )
             reply_text = (second_resp.choices[0].message.content or "").strip()
         except Exception as groq_exc2:
@@ -1129,10 +1411,31 @@ SNAPSHOT: {json.dumps(compact_context, separators=(',', ':'))}"""
                 gemini_text_fallback,
                 [m for m in messages if m.get("role") in ("system", "user", "assistant")],
                 0.3 if fast_voice else 0.25,
-                180 if fast_voice else 900,
+                180 if fast_voice else 1150,
             )
     elif assistant_msg is not None:
         reply_text = (assistant_msg.content or "I'm here! Ask me anything about your monthly budget or expenses.").strip()
+
+    # Safety net: if any model emitted raw text like tool:add_transaction(...) instead of
+    # a structured tool_calls payload, strip it from the reply and execute it for real.
+    reply_text, leaked_calls = _extract_inline_tool_calls(reply_text)
+    if leaked_calls and not tool_actions:
+        for fn_name, fn_args in leaked_calls:
+            try:
+                _res, ui_card = await _execute_tool(conn, user_id, fn_name, fn_args, snapshot)
+                tool_actions.append(ui_card)
+                if fn_name not in ("check_affordability", "get_spending_comparison", "forecast_goal_date", "create_reminder", "audit_subscriptions"):
+                    did_mutate_finance = True
+                logger.info("Recovered leaked inline tool call %s successfully.", fn_name)
+            except Exception as exc:
+                logger.warning("Failed to recover inline tool call %s: %s", fn_name, str(exc)[:140])
+        if did_mutate_finance:
+            try:
+                snapshot = await compute_financial_snapshot(conn, user_id, today.strftime("%Y-%m"))
+            except Exception:
+                pass
+        if not reply_text and tool_actions:
+            reply_text = f"Done! {tool_actions[0]['title']} — {tool_actions[0]['subtitle']}."
 
     if not fast_voice:
         reply_text, ai_follow_ups = _extract_followups(reply_text)

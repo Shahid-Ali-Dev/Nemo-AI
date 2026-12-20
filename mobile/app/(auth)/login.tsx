@@ -17,6 +17,7 @@ import { ArrowLeft, Eye, EyeOff, Play } from 'lucide-react-native';
 import { NemoMascot } from '../../src/components/NemoMascot';
 import { GoogleAuthButton } from '../../src/components/GoogleAuthButton';
 import { useAuthStore } from '../../src/store/authStore';
+import { useOnboardingStore } from '../../src/store/onboardingStore';
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
 
@@ -25,13 +26,14 @@ export default function LoginScreen() {
   const { colors, isDark } = useTheme();
   const login = useAuthStore((s) => s.login);
   const loginAsGuest = useAuthStore((s) => s.loginAsGuest);
+  const pendingOnboarding = useAuthStore((s) => s.pendingOnboarding);
+  const { syncToBackend, resetDraft } = useOnboardingStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
-  const [forgotHint, setForgotHint] = useState(false);
 
   const handleDemoLogin = async () => {
     setError('');
@@ -46,6 +48,27 @@ export default function LoginScreen() {
     }
   };
 
+  const finishLoginRoute = async (user: any) => {
+    if (pendingOnboarding) {
+      if (!user.onboarding_completed) {
+        try {
+          const updatedUser = await syncToBackend(true);
+          useAuthStore.getState().setUser(updatedUser);
+          useAuthStore.getState().setPendingOnboarding(null);
+          resetDraft();
+          router.replace('/(tabs)/home');
+          return;
+        } catch {
+          // Fall through to onboarding if draft sync fails
+        }
+      } else {
+        // Avoid leaking/overwriting an already-onboarded account with a deferred draft
+        useAuthStore.getState().setPendingOnboarding(null);
+      }
+    }
+    router.replace(user.onboarding_completed ? '/(tabs)/home' : '/(onboarding)');
+  };
+
   const handleLogin = async () => {
     setError('');
     if (!email.trim() || !password) {
@@ -55,8 +78,17 @@ export default function LoginScreen() {
     try {
       setLoading(true);
       const user = await login(email.trim(), password);
-      router.replace(user.onboarding_completed ? '/(tabs)/home' : '/(onboarding)');
+      await finishLoginRoute(user);
     } catch (err: any) {
+      if (err?.data?.code === 'email_not_verified') {
+        const targetEmail = err.data.email || email.trim().toLowerCase();
+        useAuthStore.getState().resendVerification(targetEmail).catch(() => {});
+        router.push({
+          pathname: '/(auth)/verify-email',
+          params: { email: targetEmail, cooldown: '60' },
+        } as any);
+        return;
+      }
       setError(err.message || 'Could not log in.');
     } finally {
       setLoading(false);
@@ -143,15 +175,20 @@ export default function LoginScreen() {
               )}
             </Pressable>
 
-            <Pressable onPress={() => setForgotHint((v) => !v)} style={{ alignSelf: 'flex-end', paddingTop: 2 }} hitSlop={6}>
-              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>Forgot password?</Text>
-            </Pressable>
-
-            {forgotHint ? (
-              <Text style={{ fontSize: 11.5, lineHeight: 16.5, color: colors.textSecondary, backgroundColor: colors.bg, borderColor: colors.border, borderWidth: 1, padding: 10, borderRadius: Radius.sm }}>
-                Email password reset isn’t enabled on this prototype build yet. You can explore instantly with the Demo Account below or create a fresh account.
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: '/(auth)/forgot-password',
+                  params: email.trim() ? { email: email.trim() } : {},
+                } as any)
+              }
+              style={{ alignSelf: 'flex-end', paddingTop: 2 }}
+              hitSlop={6}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                Forgot or set password?
               </Text>
-            ) : null}
+            </Pressable>
 
             <View style={styles.orRow}>
               <View style={[styles.orLine, { backgroundColor: colors.border }]} />
@@ -161,9 +198,9 @@ export default function LoginScreen() {
 
             <GoogleAuthButton
               disabled={loading || demoLoading}
-              onSuccess={(user) =>
-                router.replace(user.onboarding_completed ? '/(tabs)/home' : '/(onboarding)')
-              }
+              onSuccess={(user) => {
+                finishLoginRoute(user);
+              }}
               onError={setError}
             />
 

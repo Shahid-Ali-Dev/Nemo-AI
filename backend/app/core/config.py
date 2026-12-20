@@ -24,6 +24,16 @@ class Settings(BaseSettings):
     CLOUDINARY_API_SECRET: str = ""
     CLOUDINARY_URL: str = ""
     GOOGLE_CLIENT_IDS: str = ""  # Comma-separated Web/Android/iOS OAuth client IDs
+    BREVO_API_KEY: str = ""
+    BREVO_SENDER_EMAIL: str = ""  # Must be a verified sender in Brevo
+    BREVO_SENDER_NAME: str = "Nemo AI"
+    ACCOUNT_DELETE_GRACE_DAYS: int = 30
+    EMAIL_CODE_EXPIRE_MINUTES: int = 10
+    EMAIL_CODE_RESEND_SECONDS: int = 60
+    APP_PUBLIC_URL: str = "https://nemo-ai-8u4a.onrender.com"
+    TERMS_URL: str = ""
+    PRIVACY_URL: str = ""
+    SUPPORT_EMAIL: str = ""
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),
