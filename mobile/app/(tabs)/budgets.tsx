@@ -32,6 +32,7 @@ import { CategoryIcon } from '../../src/components/CategoryIcon';
 import { GoalCelebrationModal } from '../../src/components/GoalCelebrationModal';
 import { PaycheckAllocatorModal } from '../../src/components/PaycheckAllocatorModal';
 import { WhatIfSimulatorModal } from '../../src/components/WhatIfSimulatorModal';
+import { FloatingToast, ToastTone } from '../../src/components/FloatingToast';
 import { BudgetItem, SavingsGoalItem, useFinanceStore } from '../../src/store/financeStore';
 import { useAuthStore } from '../../src/store/authStore';
 import { useTheme } from '../../src/theme/useTheme';
@@ -88,6 +89,8 @@ export default function BudgetsScreen() {
 
   const [celebrateMsg, setCelebrateMsg] = useState('');
   const [toast, setToast] = useState('');
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [smartLoading, setSmartLoading] = useState(false);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
@@ -98,9 +101,11 @@ export default function BudgetsScreen() {
   } | null>(null);
   const [confirmItemOpen, setConfirmItemOpen] = useState(false);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastTone(tone);
     setToast(msg);
-    setTimeout(() => setToast(''), 3000);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2800);
   };
 
   useFocusEffect(
@@ -125,7 +130,7 @@ export default function BudgetsScreen() {
       showToast(`${budgetCat === 'overall' ? 'Overall' : budgetCat} budget saved.`);
       setBudgetLimit('');
     } catch (err: any) {
-      showToast(err.message || 'Could not save budget.');
+      showToast(err.message || 'Could not save budget.', 'error');
     }
   };
 
@@ -332,12 +337,6 @@ export default function BudgetsScreen() {
             </Pressable>
           </View>
         </View>
-
-        {toast ? (
-          <View style={[styles.toast, { backgroundColor: colors.primary }]}>
-            <Text style={[styles.toastText, { color: colors.onPrimary }]}>{toast}</Text>
-          </View>
-        ) : null}
 
         {celebrateMsg ? (
           <View style={styles.celebrateBanner}>
@@ -920,12 +919,18 @@ export default function BudgetsScreen() {
               </Pressable>
               <Pressable
                 style={{ flex: 1, backgroundColor: colors.danger, paddingVertical: 13, borderRadius: Radius.full, alignItems: 'center' }}
-                onPress={() => {
+                onPress={async () => {
                   const target = confirmDeleteItem;
                   setConfirmItemOpen(false);
                   if (!target) return;
-                  if (target.kind === 'budget') deleteBudget(target.id);
-                  else deleteGoal(target.id);
+                  try {
+                    if (target.kind === 'budget') await deleteBudget(target.id);
+                    else await deleteGoal(target.id);
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                    showToast(`Deleted ${target.label}.`, 'delete');
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not delete item.', 'error');
+                  }
                 }}
               >
                 <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Delete</Text>
@@ -934,6 +939,7 @@ export default function BudgetsScreen() {
           </View>
         </View>
       </Modal>
+      <FloatingToast message={toast} tone={toastTone} />
     </SafeAreaView>
   );
 }

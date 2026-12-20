@@ -106,6 +106,7 @@ interface FinanceState {
   selectedMonth: string;
 
   setSelectedMonth: (month: string) => void;
+  invalidateMonthCache: () => void;
   reset: () => void;
   fetchDashboard: (month?: string) => Promise<void>;
   fetchTrends: (months?: number) => Promise<void>;
@@ -164,6 +165,10 @@ export const useFinanceStore = create<FinanceState>()(
           ...(cached ? { dashboard: cached } : {}),
         });
         get().fetchDashboard(month);
+      },
+
+      invalidateMonthCache: () => {
+        set({ dashboardByMonth: {} });
       },
 
       fetchDashboard: async (month) => {

@@ -42,6 +42,7 @@ import { suppressNextAppLock } from '../../src/components/AppLockGate';
 import { API_BASE_URL, apiRequest, appendFileToFormData, getStoredToken } from '../../src/services/api';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
+import { useFinanceStore } from '../../src/store/financeStore';
 import {
   ExtractedTransaction,
   OnboardingDraft,
@@ -49,7 +50,7 @@ import {
 } from '../../src/store/onboardingStore';
 import { useTheme } from '../../src/theme/useTheme';
 import { Radius, Shadow, Spacing } from '../../src/theme/tokens';
-import { formatCurrency, getCurrencySymbol } from '../../src/utils/format';
+import { formatCurrency, formatMonthLabel, getCurrencySymbol } from '../../src/utils/format';
 import {
   EstimatedProfileDraft,
   FieldConfidence,
@@ -586,26 +587,58 @@ export default function BankStatementScreen() {
         if (user.onboarding_completed && !profileApplied) {
           // Safe import: never overwrite existing financial_profiles, budgets, or goals
           if (!skipStatement && finalTxns.length > 0) {
-            await apiRequest('/api/finance/transactions/bulk-import', {
-              method: 'POST',
-              body: JSON.stringify({
-                transactions: finalTxns.map((t) => ({
-                  txn_date: t.txn_date,
-                  description: t.description,
-                  amount: t.amount,
-                  type: t.type,
-                  category: t.category,
-                  is_recurring: Boolean(t.is_recurring),
-                })),
-                source: selectedFile?.name === 'plaid-sandbox-sync.pdf' ? 'bank_sync' : 'statement',
-                mark_statement_uploaded: true,
-                ...meta,
-              }),
-            });
+            const importRes = await apiRequest<{ imported_count?: number; skipped_duplicates?: number }>(
+              '/api/finance/transactions/bulk-import',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  transactions: finalTxns.map((t) => ({
+                    txn_date: t.txn_date,
+                    description: t.description,
+                    amount: t.amount,
+                    type: t.type,
+                    category: t.category,
+                    is_recurring: Boolean(t.is_recurring),
+                  })),
+                  source: selectedFile?.name === 'plaid-sandbox-sync.pdf' ? 'bank_sync' : 'statement',
+                  mark_statement_uploaded: true,
+                  ...meta,
+                }),
+              }
+            );
+            const monthKeys = Array.from(
+              new Set(
+                finalTxns
+                  .map((t) => (t.txn_date || '').slice(0, 7))
+                  .filter((mk) => /^\d{4}-\d{2}$/.test(mk))
+              )
+            ).sort();
+            const importedCount = importRes?.imported_count ?? finalTxns.length;
+            const skippedDupes = importRes?.skipped_duplicates ?? 0;
+            const financeState = useFinanceStore.getState();
+            financeState.invalidateMonthCache();
+            financeState.fetchDashboard(financeState.selectedMonth);
+            financeState.fetchTrends(6);
+            if (monthKeys.length > 0) {
+              const labelList = monthKeys.map((mk) => formatMonthLabel(mk, 'short')).join(', ');
+              const currentMk = financeState.selectedMonth;
+              const offCurrent = !monthKeys.includes(currentMk);
+              const dupeNote = skippedDupes > 0 ? ` (${skippedDupes} duplicate${skippedDupes === 1 ? '' : 's'} skipped)` : '';
+              useAuthStore.setState({
+                authNotice: offCurrent
+                  ? `Imported ${importedCount} txn${importedCount === 1 ? '' : 's'} into ${labelList}${dupeNote}. Switch month to view them — your current month is unchanged.`
+                  : `Imported ${importedCount} txn${importedCount === 1 ? '' : 's'} (${labelList})${dupeNote}.`,
+              });
+            }
           }
           router.replace('/(tabs)/home');
         } else {
+          // Ensure existing account's name is never overwritten by an empty draft field
+          if (user.full_name && !draft.full_name) {
+            patchDraft({ full_name: user.full_name });
+          }
           const updatedUser = await syncToBackend(true);
+          useFinanceStore.getState().invalidateMonthCache();
           setUser(updatedUser);
           router.replace('/(tabs)/home');
         }

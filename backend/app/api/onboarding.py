@@ -126,21 +126,27 @@ async def save_onboarding(
                     $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, NOW()
                 )
                 ON CONFLICT (user_id) DO UPDATE SET
-                    age_range = EXCLUDED.age_range,
-                    employment_status = EXCLUDED.employment_status,
-                    occupation = EXCLUDED.occupation,
+                    age_range = COALESCE(NULLIF(EXCLUDED.age_range, ''), financial_profiles.age_range),
+                    employment_status = COALESCE(NULLIF(EXCLUDED.employment_status, ''), financial_profiles.employment_status),
+                    occupation = COALESCE(NULLIF(EXCLUDED.occupation, ''), financial_profiles.occupation),
                     monthly_income = EXCLUDED.monthly_income,
-                    primary_income_source = EXCLUDED.primary_income_source,
+                    primary_income_source = COALESCE(NULLIF(EXCLUDED.primary_income_source, ''), financial_profiles.primary_income_source),
                     additional_income = EXCLUDED.additional_income,
-                    pay_frequency = EXCLUDED.pay_frequency,
+                    pay_frequency = COALESCE(NULLIF(EXCLUDED.pay_frequency, ''), financial_profiles.pay_frequency),
                     estimated_expenses = EXCLUDED.estimated_expenses,
                     current_savings = EXCLUDED.current_savings,
                     existing_debt = EXCLUDED.existing_debt,
                     monthly_debt_repayment = EXCLUDED.monthly_debt_repayment,
                     other_commitments = EXCLUDED.other_commitments,
-                    financial_goals = EXCLUDED.financial_goals,
-                    financial_challenges = EXCLUDED.financial_challenges,
-                    statement_uploaded = EXCLUDED.statement_uploaded,
+                    financial_goals = CASE
+                        WHEN jsonb_array_length(EXCLUDED.financial_goals) > 0 THEN EXCLUDED.financial_goals
+                        ELSE financial_profiles.financial_goals
+                    END,
+                    financial_challenges = CASE
+                        WHEN jsonb_array_length(EXCLUDED.financial_challenges) > 0 THEN EXCLUDED.financial_challenges
+                        ELSE financial_profiles.financial_challenges
+                    END,
+                    statement_uploaded = financial_profiles.statement_uploaded OR EXCLUDED.statement_uploaded,
                     updated_at = NOW()
                 """,
                 user_id,

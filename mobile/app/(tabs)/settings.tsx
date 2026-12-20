@@ -47,6 +47,7 @@ import { apiRequest } from '../../src/services/api';
 import { playNemoAudio, stopNemoSpeech } from '../../src/services/audio';
 import { getStoredAppPin, setStoredAppPin } from '../../src/components/AppLockGate';
 import { GoogleAuthButton } from '../../src/components/GoogleAuthButton';
+import { FloatingToast, ToastTone } from '../../src/components/FloatingToast';
 import { OtpCodeInput } from '../../src/components/OtpCodeInput';
 import { playFeedback } from '../../src/services/feedback';
 import { useAuthStore } from '../../src/store/authStore';
@@ -174,6 +175,8 @@ export default function SettingsScreen() {
   const [fxSource, setFxSource] = useState<string>('');
   const [pendingCurrency, setPendingCurrency] = useState<{ code: string; rate: number | null } | null>(null);
   const [toast, setToast] = useState('');
+  const [toastTone, setToastTone] = useState<ToastTone>('success');
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [googleError, setGoogleError] = useState('');
 
   useEffect(() => {
@@ -247,9 +250,11 @@ export default function SettingsScreen() {
     [previewingVoice]
   );
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: ToastTone = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastTone(tone);
     setToast(msg);
-    setTimeout(() => setToast(''), 3000);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2800);
   };
 
   useFocusEffect(
@@ -610,12 +615,6 @@ export default function SettingsScreen() {
                 {googleError}
               </Text>
             ) : null}
-          </View>
-        ) : null}
-
-        {toast ? (
-          <View style={[styles.toast, { backgroundColor: colors.primary }]}>
-            <Text style={[styles.toastText, { color: colors.onPrimary }]}>{toast}</Text>
           </View>
         ) : null}
 
@@ -1705,6 +1704,7 @@ export default function SettingsScreen() {
           </View>
         </View>
       </Modal>
+      <FloatingToast message={toast} tone={toastTone} />
     </SafeAreaView>
   );
 }

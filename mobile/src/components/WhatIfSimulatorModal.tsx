@@ -333,7 +333,7 @@ export function WhatIfSimulatorModal({
             )}
           </ScrollView>
 
-          <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 14) + 8 }]}>
+          <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <Pressable
               style={[
                 styles.applyBtn,

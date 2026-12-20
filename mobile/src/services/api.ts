@@ -65,6 +65,24 @@ export async function setStoredToken(token: string | null): Promise<void> {
 export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
   skipAuthRedirect?: boolean;
+  _retryAttempt?: number;
+}
+
+const TRANSIENT_WAKE_STATUSES = new Set([502, 503, 504]);
+
+function isWakeRetryable(path: string, method?: string): boolean {
+  const m = (method || 'GET').toUpperCase();
+  if (m === 'GET') return true;
+  // Safe to retry login/google/register once on 502/503/504 while cloud container wakes up
+  if (
+    path.startsWith('/api/auth/google') ||
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/guest') ||
+    path.startsWith('/api/auth/me')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export async function apiRequest<T>(
@@ -129,7 +147,19 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    const err = new Error(data.detail || `Request failed (${response.status})`) as Error & {
+    const attempt = options._retryAttempt ?? 0;
+    if (
+      TRANSIENT_WAKE_STATUSES.has(response.status) &&
+      attempt < 1 &&
+      isWakeRetryable(path, options.method)
+    ) {
+      await new Promise((r) => setTimeout(r, 2500));
+      return apiRequest<T>(path, { ...options, _retryAttempt: attempt + 1 });
+    }
+    const friendlyMsg = TRANSIENT_WAKE_STATUSES.has(response.status)
+      ? 'Server is waking up right now. Please wait a few seconds and try again.'
+      : data.detail || `Request failed (${response.status})`;
+    const err = new Error(friendlyMsg) as Error & {
       status?: number;
       data?: any;
     };
@@ -143,7 +173,7 @@ export async function apiRequest<T>(
 /** Gently wakes up Render/cloud free-tier backends on app launch */
 export function warmBackend(): void {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 25000);
   fetch(`${API_BASE_URL}/health`, { signal: controller.signal })
     .catch(() => {})
     .finally(() => clearTimeout(timer));

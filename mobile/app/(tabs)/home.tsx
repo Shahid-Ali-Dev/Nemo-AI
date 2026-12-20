@@ -44,6 +44,7 @@ import { DashboardSkeleton } from '../../src/components/SkeletonCard';
 import { HealthScoreCard } from '../../src/components/HealthScoreCard';
 import { AffordabilityModal } from '../../src/components/AffordabilityModal';
 import { DashboardExportModal } from '../../src/components/DashboardExportModal';
+import { FloatingToast } from '../../src/components/FloatingToast';
 import { useAuthStore } from '../../src/store/authStore';
 import { useFinanceStore } from '../../src/store/financeStore';
 import { buildAutomatedAlerts, useNotificationStore } from '../../src/store/notificationStore';
@@ -80,7 +81,12 @@ export default function DashboardScreen() {
   useFocusEffect(
     useCallback(() => {
       const msg = consumeAuthNotice();
-      if (msg) setRestoredNotice(msg);
+      if (msg) {
+        setRestoredNotice(msg);
+        setTimeout(() => {
+          setRestoredNotice((prev) => (prev === msg ? null : prev));
+        }, 4500);
+      }
     }, [consumeAuthNotice])
   );
   const { dashboard, trends, loading, syncing, loadingMonth, error, selectedMonth, setSelectedMonth, fetchDashboard, fetchTrends } =
@@ -289,28 +295,6 @@ export default function DashboardScreen() {
         }
       >
         {/* Top Greeting Header */}
-        {restoredNotice ? (
-          <Pressable
-            onPress={() => setRestoredNotice(null)}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
-              backgroundColor: colors.successSoft,
-              borderColor: colors.success,
-              borderWidth: 1,
-              borderRadius: Radius.md,
-              paddingHorizontal: 13,
-              paddingVertical: 10,
-              marginBottom: 10,
-            }}
-          >
-            <CheckCircle2 size={16} color={colors.success} />
-            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: colors.heroDark }}>
-              {restoredNotice}
-            </Text>
-          </Pressable>
-        ) : null}
         <View style={styles.topBar}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.eyebrow, { color: colors.textMuted }]}>{getTimeOfDayGreeting().toUpperCase()}</Text>
@@ -435,32 +419,6 @@ export default function DashboardScreen() {
             <Text style={[styles.exportPillText, { color: colors.primaryDark }]}>Export</Text>
           </Pressable>
         </View>
-
-        {exportNotice ? (
-          <Pressable
-            onPress={() => setExportNotice(null)}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
-              backgroundColor: exportNotice.tone === 'success' ? colors.successSoft : colors.dangerSoft,
-              borderColor: exportNotice.tone === 'success' ? colors.success : colors.danger,
-              borderWidth: 1,
-              borderRadius: Radius.md,
-              paddingHorizontal: 13,
-              paddingVertical: 9,
-            }}
-          >
-            {exportNotice.tone === 'success' ? (
-              <CheckCircle2 size={15} color={colors.success} />
-            ) : (
-              <AlertTriangle size={15} color={colors.danger} />
-            )}
-            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: colors.heroDark }}>
-              {exportNotice.msg}
-            </Text>
-          </Pressable>
-        ) : null}
 
         {/* Error Retry Banner */}
         {error ? (
@@ -1332,6 +1290,10 @@ export default function DashboardScreen() {
             setExportNotice((prev) => (prev?.msg === msg ? null : prev));
           }, 4000);
         }}
+      />
+      <FloatingToast
+        message={exportNotice?.msg || restoredNotice}
+        tone={exportNotice?.tone || 'success'}
       />
     </SafeAreaView>
   );
