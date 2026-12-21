@@ -1,7 +1,7 @@
 # backend/app/main.py
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from app.db.database import close_db, get_pool, init_db
 from app.api import auth, bank_sync, chat, documents, finance, legal, notifications, onboarding, statements, voice
@@ -52,9 +52,17 @@ app.include_router(notifications.router)
 app.include_router(bank_sync.router)
 app.include_router(legal.router)
 
-@app.get("/health")
-async def health():
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health(request: Request):
     pool = get_pool()
     async with pool.acquire() as conn:
         await conn.fetchval("SELECT 1")
+    if request.method == "HEAD":
+        return Response(status_code=200)
     return {"status": "ok", "service": "nemo-ai"}
+
+@app.api_route("/ping", methods=["GET", "HEAD"])
+async def ping(request: Request):
+    if request.method == "HEAD":
+        return Response(status_code=200)
+    return {"status": "ok"}
