@@ -118,18 +118,44 @@ export const useOnboardingStore = create<OnboardingState>()(
       mergeVoiceExtraction: (extracted) =>
         set((s) => {
           const next = { ...s.draft };
+          const numericKeys = new Set([
+            'monthly_income',
+            'additional_income',
+            'current_savings',
+            'existing_debt',
+            'monthly_debt_repayment',
+            'other_commitments',
+          ]);
+
+          const parseNum = (v: unknown): number | null => {
+            if (typeof v === 'number' && !Number.isNaN(v)) return v;
+            if (typeof v === 'string' && v.trim()) {
+              const digits = v.replace(/[^0-9.]/g, '');
+              if (!digits) return null;
+              const cleaned = Number(digits);
+              return Number.isNaN(cleaned) ? null : cleaned;
+            }
+            return null;
+          };
+
           for (const [key, val] of Object.entries(extracted || {})) {
             if (val === null || val === undefined || val === '') continue;
-            if (key === 'estimated_expenses' && typeof val === 'object') {
+            if (key === 'estimated_expenses' && typeof val === 'object' && !Array.isArray(val)) {
               const exp = { ...next.estimated_expenses };
               for (const [ek, ev] of Object.entries(val)) {
-                if (typeof ev === 'number' && !Number.isNaN(ev)) {
-                  (exp as any)[ek] = ev;
+                const n = parseNum(ev);
+                if (n !== null && (n > 0 || !((exp as any)[ek] > 0))) {
+                  (exp as any)[ek] = n;
                 }
               }
               next.estimated_expenses = exp;
             } else if (Array.isArray(val) && val.length > 0) {
               (next as any)[key] = Array.from(new Set([...((next as any)[key] || []), ...val]));
+            } else if (numericKeys.has(key)) {
+              const n = parseNum(val);
+              if (n !== null && (n > 0 || !((next as any)[key] > 0))) {
+                (next as any)[key] = n;
+              }
             } else {
               (next as any)[key] = val;
             }

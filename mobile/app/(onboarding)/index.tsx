@@ -153,7 +153,8 @@ export default function OnboardingFlowScreen() {
   const [nemoSpeech, setNemoSpeech] = useState(STEPS[step].prompt);
   const [lastTranscript, setLastTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const autoAdvanceRef = useRef(true);
   const [editingChip, setEditingChip] = useState<{
     key: string;
     label: string;
@@ -206,6 +207,10 @@ export default function OnboardingFlowScreen() {
     },
     [audioRecorder, stopRecordTimer]
   );
+
+  useEffect(() => {
+    autoAdvanceRef.current = autoAdvance;
+  }, [autoAdvance]);
 
   // Stop & cancel ALL pending audio / fetches whenever the user navigates away (fixes ghost audio on Dashboard)
   useFocusEffect(
@@ -381,11 +386,13 @@ export default function OnboardingFlowScreen() {
       if (!uri) throw new Error('Audio recording was empty. Please try again.');
       if (!isFocusedRef.current) return;
 
+      const currentStepIdx = useOnboardingStore.getState().step;
+      const currentDraft = useOnboardingStore.getState().draft;
+
       const form = new FormData();
-      form.append('step_index', String(step));
-      form.append('current_draft', JSON.stringify(draft));
+      form.append('step_index', String(currentStepIdx));
+      form.append('current_draft', JSON.stringify(currentDraft));
       form.append('voice', nemoVoice);
-      // Fast path: return transcript + extracted profile immediately; stream TTS right after
       form.append('skip_tts', 'true');
       await appendFileToFormData(form, 'audio', { uri, name: 'onboarding.m4a', type: 'audio/m4a' });
 
@@ -419,17 +426,20 @@ export default function OnboardingFlowScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
       const scheduleAdvance = () => {
-        if (!autoAdvance || !data.step_complete || !isFocusedRef.current) return;
+        if (!autoAdvanceRef.current || !data.step_complete || !isFocusedRef.current) return;
+        if (useOnboardingStore.getState().step !== currentStepIdx) return;
         if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current);
         autoAdvanceTimerRef.current = setTimeout(() => {
           autoAdvanceTimerRef.current = null;
-          if (!isFocusedRef.current) return;
-          if (step < STEPS.length - 1) setStep(step + 1);
+          if (!isFocusedRef.current || !autoAdvanceRef.current) return;
+          const activeStep = useOnboardingStore.getState().step;
+          if (activeStep !== currentStepIdx) return;
+          if (activeStep < STEPS.length - 1) setStep(activeStep + 1);
           else router.push('/(onboarding)/statement');
-        }, voiceMuted ? 900 : 420);
+        }, useOnboardingStore.getState().voiceMuted ? 1400 : 450);
       };
 
-      if (!voiceMuted) {
+      if (!useOnboardingStore.getState().voiceMuted) {
         speakAsync(data.nemo_reply, scheduleAdvance);
       } else {
         scheduleAdvance();
@@ -525,7 +535,6 @@ export default function OnboardingFlowScreen() {
     const missing: string[] = [];
     if (step === 0) {
       if (!draft.full_name) missing.push('name');
-      if (!draft.age_range) missing.push('age range');
       if (!draft.employment_status) missing.push('employment');
     } else if (step === 1) {
       if (draft.monthly_income <= 0) missing.push('monthly income');

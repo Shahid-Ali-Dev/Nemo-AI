@@ -82,6 +82,7 @@ async def onboarding_voice_step(
         "nemo_reply": ai_result["nemo_reply"],
         "mood": ai_result["mood"],
         "step_complete": ai_result["step_complete"],
+        "missing_fields": ai_result.get("missing_fields", []),
         "audio_base64": audio_b64,
     }
 

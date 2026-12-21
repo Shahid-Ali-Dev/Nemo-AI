@@ -8,6 +8,7 @@ let activePlayer: AudioPlayer | null = null;
 let activeSub: { remove: () => void } | null = null;
 let activeFileUri: string | null = null;
 let activeCancelCb: (() => void) | null = null;
+let activeSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 let speechSeq = 0;
 
 function cleanSpeechLine(text: string): string {
@@ -102,14 +103,15 @@ export function stripMarkdownForSpeech(text: string, maxChars = 380): string {
   return joined;
 }
 
-export async function stopNemoSpeech() {
+export async function stopNemoSpeech(opts?: { triggerCallback?: boolean }) {
   speechSeq += 1;
-  Speech.stop();
-  if (activeCancelCb) {
-    const cb = activeCancelCb;
-    activeCancelCb = null;
-    cb();
+  if (activeSafetyTimer) {
+    clearTimeout(activeSafetyTimer);
+    activeSafetyTimer = null;
   }
+  Speech.stop();
+  const cb = activeCancelCb;
+  activeCancelCb = null;
   if (activeSub) {
     try {
       activeSub.remove();
@@ -128,6 +130,9 @@ export async function stopNemoSpeech() {
     activeFileUri = null;
     FileSystem.deleteAsync(oldUri, { idempotent: true }).catch(() => {});
   }
+  if (opts?.triggerCallback && cb) {
+    cb();
+  }
 }
 
 export async function playNemoAudio(
@@ -138,45 +143,58 @@ export async function playNemoAudio(
 ) {
   await stopNemoSpeech();
   const mySeq = ++speechSeq;
-  activeCancelCb = onDone || null;
 
+  let finished = false;
   const finish = () => {
-    if (activeCancelCb === onDone) {
+    if (finished) return;
+    finished = true;
+    if (activeSafetyTimer) {
+      clearTimeout(activeSafetyTimer);
+      activeSafetyTimer = null;
+    }
+    if (activeCancelCb === finish) {
       activeCancelCb = null;
     }
     onDone?.();
   };
+  activeCancelCb = finish;
 
   const cleanText = stripMarkdownForSpeech(fallbackText);
 
   if (!audioBase64) {
-    if (!cleanText || mySeq !== speechSeq) {
-      finish();
+    if (!cleanText) {
+      if (mySeq === speechSeq) finish();
       return;
     }
+    if (mySeq !== speechSeq) return;
     Speech.speak(cleanText, {
       rate: opts?.rate ?? 1.04,
       pitch: opts?.pitch ?? 1.06,
-      onDone: finish,
-      onStopped: finish,
-      onError: finish,
+      onDone: () => {
+        if (mySeq === speechSeq) finish();
+      },
+      onError: () => {
+        if (mySeq === speechSeq) finish();
+      },
     });
     return;
   }
 
   try {
+    const safetyMs = Math.min(18000, Math.max(6000, cleanText.length * 95));
+
     if (Platform.OS === 'web') {
-      if (mySeq !== speechSeq) {
-        finish();
-        return;
-      }
+      if (mySeq !== speechSeq) return;
       const player = createAudioPlayer(`data:audio/mp3;base64,${audioBase64}`);
       activePlayer = player;
       activeSub = player.addListener('playbackStatusUpdate', (status) => {
         if (status.didJustFinish) {
-          stopNemoSpeech();
+          stopNemoSpeech({ triggerCallback: true });
         }
       });
+      activeSafetyTimer = setTimeout(() => {
+        if (mySeq === speechSeq) stopNemoSpeech({ triggerCallback: true });
+      }, safetyMs);
       player.play();
       return;
     }
@@ -185,17 +203,13 @@ export async function playNemoAudio(
       allowsRecording: false,
       playsInSilentMode: true,
     });
-    if (mySeq !== speechSeq) {
-      finish();
-      return;
-    }
+    if (mySeq !== speechSeq) return;
     const uri = `${FileSystem.cacheDirectory}nemo_tts_${Date.now()}.mp3`;
     await FileSystem.writeAsStringAsync(uri, audioBase64, {
       encoding: FileSystem.EncodingType.Base64,
     });
     if (mySeq !== speechSeq) {
       FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
-      finish();
       return;
     }
     activeFileUri = uri;
@@ -203,20 +217,27 @@ export async function playNemoAudio(
     activePlayer = player;
     activeSub = player.addListener('playbackStatusUpdate', (status) => {
       if (status.didJustFinish) {
-        stopNemoSpeech();
+        stopNemoSpeech({ triggerCallback: true });
       }
     });
+    activeSafetyTimer = setTimeout(() => {
+      if (mySeq === speechSeq) stopNemoSpeech({ triggerCallback: true });
+    }, safetyMs);
     player.play();
   } catch {
-    if (mySeq !== speechSeq) {
-      finish();
-      return;
+    if (mySeq !== speechSeq) return;
+    if (activeSafetyTimer) {
+      clearTimeout(activeSafetyTimer);
+      activeSafetyTimer = null;
     }
     Speech.speak(cleanText, {
       rate: 1.0,
-      onDone: finish,
-      onStopped: finish,
-      onError: finish,
+      onDone: () => {
+        if (mySeq === speechSeq) finish();
+      },
+      onError: () => {
+        if (mySeq === speechSeq) finish();
+      },
     });
   }
 }
