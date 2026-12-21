@@ -171,7 +171,14 @@ export default function SplashWelcomeScreen() {
         <Pressable
           style={[
             styles.primaryBtn,
-            { justifyContent: 'center', paddingHorizontal: 28, opacity: isWaking ? 0.7 : 1 },
+            {
+              justifyContent: 'center',
+              paddingLeft: 28,
+              paddingRight: 28,
+              minWidth: 190,
+              minHeight: 52,
+              opacity: isWaking ? 0.7 : 1,
+            },
           ]}
           disabled={isWaking}
           onPress={() => verifySession()}
