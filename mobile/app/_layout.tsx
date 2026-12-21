@@ -1,6 +1,6 @@
 // mobile/app/_layout.tsx
 import React, { useCallback, useEffect } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useNotificationDeepLinks } from '../src/services/notifications';
@@ -53,6 +53,19 @@ export default function RootLayout() {
     });
     return () => registerUnauthorizedHandler(null);
   }, [hydrate, logout, router]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        warmBackend();
+        const { user, hasToken, serverStatus, verifySession } = useAuthStore.getState();
+        if ((user || hasToken) && serverStatus === 'offline') {
+          verifySession();
+        }
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const handleLayoutRootView = useCallback(() => {
     if (Platform.OS !== 'web') {

@@ -9,32 +9,64 @@ async def init_db() -> None:
     global pool
     pool = await asyncpg.create_pool(
         dsn=settings.DATABASE_URL,
-        min_size=1,
+        min_size=0,                         # Don't hold idle sockets across Neon 5-min auto-suspend
         max_size=5,
-        statement_cache_size=0,  # Prevents pgbouncer errors on Supabase/Neon
+        max_inactive_connection_lifetime=180.0,  # Drop idle connections before DB closes them
+        timeout=30.0,                       # Allow time for sleeping DB to wake up
+        command_timeout=30.0,
+        statement_cache_size=0,             # Prevents pgbouncer errors on Supabase/Neon
     )
-    # Safe idempotent migrations for Cloudinary attachment support
+
     async with pool.acquire() as conn:
-        await conn.execute(
+        # Fast-path check: skip redundant DDL round-trips on every Render cold start
+        already_migrated = await conn.fetchval(
             """
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
+            SELECT
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'users' AND column_name = 'deletion_scheduled_for'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_name = 'email_verification_codes'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_name = 'uploaded_documents'
+                )
             """
         )
-        await conn.execute(
+        if already_migrated:
+            return
+
+        has_email_verified = await conn.fetchval(
             """
-            ALTER TABLE chat_messages
-            ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'users' AND column_name = 'email_verified'
+            )
             """
         )
+        if not has_email_verified:
+            await conn.execute(
+                "ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE;"
+            )
+            await conn.execute(
+                "ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT FALSE;"
+            )
+
+        # Batch remaining idempotent migrations in a single round-trip
         await conn.execute(
             """
-            ALTER TABLE chat_messages
-            ADD COLUMN IF NOT EXISTS follow_ups JSONB DEFAULT '[]'::jsonb;
-            """
-        )
-        await conn.execute(
-            """
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS has_password BOOLEAN NOT NULL DEFAULT TRUE;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'email';
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_scheduled_for TIMESTAMPTZ;
+
+            ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
+            ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS follow_ups JSONB DEFAULT '[]'::jsonb;
+
             CREATE TABLE IF NOT EXISTS uploaded_documents (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -50,53 +82,7 @@ async def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_uploaded_documents_user
             ON uploaded_documents(user_id, created_at DESC);
-            """
-        )
 
-        # Idempotent auth, email verification, password management & scheduled deletion migrations
-        has_email_verified = await conn.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_name = 'users' AND column_name = 'email_verified'
-            )
-            """
-        )
-        if not has_email_verified:
-            # Backfill existing accounts as verified so nobody gets locked out
-            await conn.execute(
-                "ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE;"
-            )
-            await conn.execute(
-                "ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT FALSE;"
-            )
-
-        await conn.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS has_password BOOLEAN NOT NULL DEFAULT TRUE;
-            """
-        )
-        await conn.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'email';
-            """
-        )
-        await conn.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
-            """
-        )
-        await conn.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS deletion_scheduled_for TIMESTAMPTZ;
-            """
-        )
-        await conn.execute(
-            """
             CREATE TABLE IF NOT EXISTS email_verification_codes (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 user_id UUID REFERENCES users(id) ON DELETE CASCADE,

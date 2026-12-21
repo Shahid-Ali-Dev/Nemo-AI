@@ -348,11 +348,25 @@ export const useFinanceStore = create<FinanceState>()(
     {
       name: 'nemo_finance_cache_v1',
       storage: createJSONStorage(() => AsyncStorage),
-      partialize: (s) => ({
-        dashboard: s.dashboard,
-        trends: s.trends,
-        selectedMonth: s.selectedMonth,
-      }),
+      partialize: (s) => {
+        const recentByMonth = Object.fromEntries(
+          Object.entries(s.dashboardByMonth)
+            .sort(([a], [b]) => b.localeCompare(a))
+            .slice(0, 3)
+        ) as Record<string, DashboardData>;
+
+        if (s.dashboard?.month_key && !recentByMonth[s.dashboard.month_key]) {
+          recentByMonth[s.dashboard.month_key] = s.dashboard;
+        }
+
+        return {
+          dashboard: s.dashboard,
+          dashboardByMonth: recentByMonth,
+          trends: s.trends,
+          transactions: s.transactions.slice(0, 100),
+          selectedMonth: s.selectedMonth,
+        };
+      },
     }
   )
 );

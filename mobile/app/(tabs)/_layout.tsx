@@ -1,9 +1,21 @@
 // mobile/app/(tabs)/_layout.tsx
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { NemoTabBar } from '../../src/components/NemoTabBar';
+import { useAuthStore } from '../../src/store/authStore';
 
 export default function TabsLayout() {
+  const user = useAuthStore((s) => s.user);
+  const hydrated = useAuthStore((s) => s.hydrated);
+
+  if (!hydrated) {
+    return null;
+  }
+
+  if (!user) {
+    return <Redirect href="/(auth)/login" />;
+  }
+
   return (
     <Tabs
       tabBar={(props) => <NemoTabBar {...props} />}

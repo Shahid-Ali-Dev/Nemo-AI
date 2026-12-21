@@ -36,6 +36,7 @@ const TOKEN_KEY = 'nemo_auth_token';
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let handlingUnauthorized = false;
+let activeWarmPromise: Promise<boolean> | null = null;
 
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   unauthorizedHandler = handler;
@@ -65,6 +66,7 @@ export async function setStoredToken(token: string | null): Promise<void> {
 export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
   skipAuthRedirect?: boolean;
+  maxRetries?: number;
   _retryAttempt?: number;
 }
 
@@ -73,7 +75,6 @@ const TRANSIENT_WAKE_STATUSES = new Set([502, 503, 504]);
 function isWakeRetryable(path: string, method?: string): boolean {
   const m = (method || 'GET').toUpperCase();
   if (m === 'GET') return true;
-  // Safe to retry login/google/register once on 502/503/504 while cloud container wakes up
   if (
     path.startsWith('/api/auth/google') ||
     path.startsWith('/api/auth/login') ||
@@ -91,7 +92,10 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const token = await getStoredToken();
   const isForm = options.body instanceof FormData;
-  const timeoutMs = options.timeoutMs ?? (isForm ? 45000 : 20000);
+  const attempt = options._retryAttempt ?? 0;
+  const maxRetries = options.maxRetries ?? (isWakeRetryable(path, options.method) ? 2 : 0);
+  // Give free-tier cold starts enough breathing room on the first/retry attempt
+  const timeoutMs = options.timeoutMs ?? (isForm ? 45000 : 30000);
 
   const headers: Record<string, string> = {
     ...(isForm ? {} : { 'Content-Type': 'application/json' }),
@@ -111,12 +115,21 @@ export async function apiRequest<T>(
     });
   } catch (err: any) {
     clearTimeout(timer);
-    if (err?.name === 'AbortError') {
-      throw new Error(
-        'Server is taking too long to respond (it may be waking up). Please try again.'
-      );
+    const isAbort = err?.name === 'AbortError';
+
+    // Retry once/twice on timeout when Render container is cold-starting
+    if (isAbort && attempt < maxRetries && isWakeRetryable(path, options.method)) {
+      await new Promise((r) => setTimeout(r, 2000));
+      return apiRequest<T>(path, { ...options, _retryAttempt: attempt + 1 });
     }
-    throw new Error('Network error — check your connection or make sure the Nemo server is running.');
+
+    const wrapped = new Error(
+      isAbort
+        ? 'Server is still waking up. Showing cached data — tap retry in a moment.'
+        : 'Network error — check your connection or make sure the Nemo server is running.'
+    ) as Error & { isNetworkOrTimeout?: boolean };
+    wrapped.isNetworkOrTimeout = true;
+    throw wrapped;
   } finally {
     clearTimeout(timer);
   }
@@ -125,7 +138,6 @@ export async function apiRequest<T>(
 
   if (response.status === 401) {
     const serverMsg = data.detail || 'Session expired. Please log in again.';
-    // Only clear token & redirect if this request used the CURRENT stored token
     if (!options.skipAuthRedirect && token && !handlingUnauthorized) {
       const currentToken = await getStoredToken();
       if (currentToken && currentToken === token) {
@@ -147,13 +159,12 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    const attempt = options._retryAttempt ?? 0;
     if (
       TRANSIENT_WAKE_STATUSES.has(response.status) &&
-      attempt < 1 &&
+      attempt < maxRetries &&
       isWakeRetryable(path, options.method)
     ) {
-      await new Promise((r) => setTimeout(r, 2500));
+      await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
       return apiRequest<T>(path, { ...options, _retryAttempt: attempt + 1 });
     }
     const friendlyMsg = TRANSIENT_WAKE_STATUSES.has(response.status)
@@ -162,21 +173,35 @@ export async function apiRequest<T>(
     const err = new Error(friendlyMsg) as Error & {
       status?: number;
       data?: any;
+      isNetworkOrTimeout?: boolean;
     };
     err.status = response.status;
     err.data = data;
+    if (TRANSIENT_WAKE_STATUSES.has(response.status)) {
+      err.isNetworkOrTimeout = true;
+    }
     throw err;
   }
   return data as T;
 }
 
 /** Gently wakes up Render/cloud free-tier backends on app launch */
-export function warmBackend(): void {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
-  fetch(`${API_BASE_URL}/health`, { signal: controller.signal })
-    .catch(() => {})
-    .finally(() => clearTimeout(timer));
+export function warmBackend(): Promise<boolean> {
+  if (activeWarmPromise) return activeWarmPromise;
+  activeWarmPromise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 55000);
+    try {
+      const res = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      activeWarmPromise = null;
+    }
+  })();
+  return activeWarmPromise;
 }
 
 /**

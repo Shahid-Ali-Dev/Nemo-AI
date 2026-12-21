@@ -1,7 +1,11 @@
 // mobile/src/store/authStore.ts
 import { create } from 'zustand';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiRequest, getStoredToken, setStoredToken } from '../services/api';
 import { useFinanceStore } from './financeStore';
+
+const CACHED_USER_KEY = 'nemo_cached_user_v1';
+let activeVerifyPromise: Promise<void> | null = null;
 
 export interface User {
   id: string;
@@ -37,6 +41,9 @@ interface AuthState {
   hydrated: boolean;
   pendingOnboarding: Record<string, unknown> | null;
   authNotice: string | null;
+  hasToken: boolean;
+  serverStatus: ServerSyncStatus;
+  verifySession: () => Promise<void>;
   hydrate: () => Promise<void>;
   login: (email: string, password: string) => Promise<User>;
   loginAsGuest: (opts?: { currency?: string; seedDemo?: boolean }) => Promise<User>;
@@ -53,32 +60,114 @@ interface AuthState {
   consumeAuthNotice: () => string | null;
 }
 
+async function getCachedUser(): Promise<User | null> {
+  try {
+    const raw = await AsyncStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function setCachedUser(user: User | null): Promise<void> {
+  try {
+    if (user) {
+      await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      await AsyncStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // Non-fatal storage error
+  }
+}
+
+export type ServerSyncStatus = 'idle' | 'waking' | 'synced' | 'offline';
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   hydrated: false,
+  hasToken: false,
+  serverStatus: 'idle',
   pendingOnboarding: null,
   authNotice: null,
 
   hydrate: async () => {
-    try {
+    const [token, cachedUser] = await Promise.all([
+      getStoredToken(),
+      getCachedUser(),
+    ]);
+
+    if (!token) {
+      if (cachedUser) await setCachedUser(null);
+      set({ user: null, hasToken: false, hydrated: true, serverStatus: 'idle' });
+      return;
+    }
+
+    // 1. Instant local restore — lets the app enter /(tabs)/home immediately
+    if (cachedUser) {
+      set({
+        user: cachedUser,
+        hasToken: true,
+        hydrated: true,
+        serverStatus: 'waking',
+      });
+      // Verify & refresh quietly in the background
+      get().verifySession();
+      return;
+    }
+
+    // 2. Fallback: token exists, but no cached user yet (e.g., first launch after updating app)
+    set({ hasToken: true, hydrated: true, serverStatus: 'waking' });
+    get().verifySession();
+  },
+
+  verifySession: async () => {
+    if (activeVerifyPromise) return activeVerifyPromise;
+
+    activeVerifyPromise = (async () => {
       const token = await getStoredToken();
       if (!token) {
-        set({ user: null, hydrated: true });
+        set({ user: null, hasToken: false, serverStatus: 'idle' });
         return;
       }
-      const res = await apiRequest<{ user: User }>('/api/auth/me', {
-        skipAuthRedirect: true,
-      });
-      set({ user: res.user, hydrated: true });
-    } catch (err: any) {
-      // Only wipe the stored token on an actual 401 auth rejection, NOT on transient network/reload blips
-      if (err?.status === 401) {
-        await setStoredToken(null);
-        set({ user: null, hydrated: true });
-      } else {
-        set({ hydrated: true });
+
+      set({ serverStatus: 'waking' });
+      try {
+        const res = await apiRequest<{ user: User }>('/api/auth/me', {
+          skipAuthRedirect: true,
+          timeoutMs: 30000,
+          maxRetries: 2, // Covers up to ~65s of Render + Neon cold start
+        });
+
+        // Guard against user logging out or switching accounts while this request was in flight
+        const currentToken = await getStoredToken();
+        if (currentToken !== token) return;
+
+        await setCachedUser(res.user);
+        set({ user: res.user, hasToken: true, hydrated: true, serverStatus: 'synced' });
+
+        if (res.user.onboarding_completed) {
+          const finance = useFinanceStore.getState();
+          finance.fetchDashboard();
+          finance.fetchTrends(6);
+        }
+      } catch (err: any) {
+        const currentToken = await getStoredToken();
+        if (currentToken !== token) return;
+
+        if (err?.status === 401) {
+          await Promise.all([setStoredToken(null), setCachedUser(null)]);
+          useFinanceStore.getState().reset();
+          set({ user: null, hasToken: false, hydrated: true, serverStatus: 'idle' });
+        } else {
+          set({ hydrated: true, serverStatus: 'offline' });
+        }
+      } finally {
+        activeVerifyPromise = null;
       }
-    }
+    })();
+
+    return activeVerifyPromise;
   },
 
   login: async (email, password) => {
@@ -91,9 +180,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       body: JSON.stringify({ email, password }),
       skipAuthRedirect: true,
     });
-    await setStoredToken(res.access_token);
+    await Promise.all([setStoredToken(res.access_token), setCachedUser(res.user)]);
     set({
       user: res.user,
+      hasToken: true,
+      serverStatus: 'synced',
       authNotice: res.deletion_cancelled
         ? 'Welcome back! Your scheduled account deletion has been cancelled.'
         : null,
@@ -110,9 +201,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }),
       skipAuthRedirect: true,
     });
-    await setStoredToken(res.access_token);
+    await Promise.all([setStoredToken(res.access_token), setCachedUser(res.user)]);
     useFinanceStore.getState().reset();
-    set({ user: res.user, authNotice: null });
+    set({ user: res.user, hasToken: true, serverStatus: 'synced', authNotice: null });
     return res.user;
   },
 
@@ -127,9 +218,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       method: 'POST',
       body: JSON.stringify(tokens),
     });
-    await setStoredToken(res.access_token);
+    await Promise.all([setStoredToken(res.access_token), setCachedUser(res.user)]);
     set({
       user: res.user,
+      hasToken: true,
+      serverStatus: 'synced',
       authNotice: res.deletion_cancelled
         ? 'Welcome back! Your scheduled account deletion has been cancelled.'
         : null,
@@ -167,8 +260,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       body: JSON.stringify({ email, code }),
       skipAuthRedirect: true,
     });
-    await setStoredToken(res.access_token);
-    set({ user: res.user, authNotice: null });
+    await Promise.all([setStoredToken(res.access_token), setCachedUser(res.user)]);
+    set({ user: res.user, hasToken: true, serverStatus: 'synced', authNotice: null });
     return res.user;
   },
 
@@ -219,6 +312,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         ...(currentPassword ? { current_password: currentPassword } : {}),
       }),
     });
+    await setCachedUser(res.user);
     set({ user: res.user });
     return { user: res.user, message: res.message || 'Password saved.' };
   },
@@ -231,13 +325,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         skipAuthRedirect: true,
       }).catch(() => {});
     }
-    await setStoredToken(null);
+    await Promise.all([setStoredToken(null), setCachedUser(null)]);
     useFinanceStore.getState().reset();
-    set({ user: null, pendingOnboarding: null, authNotice: null });
+    set({
+      user: null,
+      hasToken: false,
+      serverStatus: 'idle',
+      pendingOnboarding: null,
+      authNotice: null,
+    });
   },
 
   setPendingOnboarding: (draft) => set({ pendingOnboarding: draft }),
-  setUser: (user) => set({ user }),
+  setUser: (user) => {
+    setCachedUser(user);
+    set({ user });
+  },
   consumeAuthNotice: () => {
     const msg = get().authNotice;
     if (msg) set({ authNotice: null });

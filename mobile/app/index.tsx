@@ -86,7 +86,7 @@ export default function SplashWelcomeScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const styles = React.useMemo(() => createStyles(colors, isDark), [colors, isDark]);
-  const { user, hydrated } = useAuthStore();
+  const { user, hydrated, hasToken, serverStatus, verifySession } = useAuthStore();
   const { height: screenHeight } = useWindowDimensions();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const glowTealId = `glowTeal_${uid}`;
@@ -146,6 +146,45 @@ export default function SplashWelcomeScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     router.push('/(onboarding)');
   };
+
+  if (!hydrated || user) {
+    return <View style={styles.root} />;
+  }
+
+  if (hasToken && !user) {
+    const isWaking = serverStatus === 'waking';
+    return (
+      <View style={[styles.root, { alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14 }]}>
+        <NemoMascot mood="thinking" size={110} showShadow darkSurface={isDark} />
+        <Text style={[styles.headline, { textAlign: 'center', fontSize: 22 }]}>
+          {!isWaking ? (
+          <Pressable onPress={() => useAuthStore.getState().logout()} hitSlop={8}>
+            <Text style={styles.secondaryBtnText}>
+              Or <Text style={styles.link}>sign out</Text>
+            </Text>
+          </Pressable>
+        ) : null}
+        </Text>
+        <Text style={[styles.subtitle, { textAlign: 'center' }]}>
+          Your session is saved, but the server took a little longer to start.
+        </Text>
+        <Pressable
+          style={[
+            styles.primaryBtn,
+            { justifyContent: 'center', paddingHorizontal: 28, opacity: isWaking ? 0.7 : 1 },
+          ]}
+          disabled={isWaking}
+          onPress={() => verifySession()}
+        >
+          {isWaking ? (
+            <ActivityIndicator color={colors.onPrimary} />
+          ) : (
+            <Text style={styles.primaryBtnText}>Retry Connection</Text>
+          )}
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.root}>

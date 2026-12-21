@@ -75,6 +75,8 @@ export default function DashboardScreen() {
   const hideBalances = useAppPrefsStore((s) => s.hideBalancesDefault);
   const setHideBalancesDefault = useAppPrefsStore((s) => s.setHideBalancesDefault);
   const user = useAuthStore((s) => s.user);
+  const serverStatus = useAuthStore((s) => s.serverStatus);
+  const verifySession = useAuthStore((s) => s.verifySession);
   const consumeAuthNotice = useAuthStore((s) => s.consumeAuthNotice);
   const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
 
@@ -105,10 +107,15 @@ export default function DashboardScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (useAuthStore.getState().serverStatus === 'offline') {
+        verifySession();
+        fetchPrefs();
+        return;
+      }
       fetchDashboard();
       fetchTrends(6);
       fetchPrefs();
-    }, [fetchDashboard, fetchTrends, fetchPrefs])
+    }, [verifySession, fetchDashboard, fetchTrends, fetchPrefs])
   );
 
   const unreadAlerts = buildAutomatedAlerts(dashboard, prefs, schedule, customReminders).filter(
@@ -292,7 +299,14 @@ export default function DashboardScreen() {
         refreshControl={
           <RefreshControl
             refreshing={loading}
-            onRefresh={() => fetchDashboard()}
+            onRefresh={() => {
+              if (serverStatus !== 'synced') {
+                verifySession();
+              } else {
+                fetchDashboard();
+                fetchTrends(6);
+              }
+            }}
             tintColor={colors.primary}
           />
         }
@@ -423,8 +437,31 @@ export default function DashboardScreen() {
           </Pressable>
         </View>
 
-        {/* Error Retry Banner */}
-        {error ? (
+        {/* Backend Status / Error / Month-Switch Strip */}
+        {serverStatus === 'waking' ? (
+          <View style={[styles.loadingStrip, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
+            <ActivityIndicator size={12} color={colors.primary} />
+            <Text style={[styles.loadingStripText, { color: colors.primaryDark }]}>
+              Waking up Nemo server · Showing saved snapshot
+            </Text>
+          </View>
+        ) : serverStatus === 'offline' ? (
+          <Pressable
+            style={[
+              styles.offlineBanner,
+              { backgroundColor: colors.warningSoft, borderColor: colors.warningBorder },
+            ]}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              verifySession();
+            }}
+          >
+            <AlertTriangle size={15} color={colors.warning} />
+            <Text style={[styles.offlineText, { color: colors.warning }]}>
+              Server is sleeping or you're offline · Showing saved data. Tap to retry.
+            </Text>
+          </Pressable>
+        ) : error ? (
           <Pressable
             style={styles.errorBanner}
             onPress={() => {
@@ -433,12 +470,11 @@ export default function DashboardScreen() {
             }}
           >
             <AlertTriangle size={16} color={colors.danger} />
-            <Text style={styles.errorText}>{error} Tap to retry.</Text>
+            <Text style={styles.errorText}>
+              {error.toLowerCase().includes('retry') ? error : `${error} Tap to retry.`}
+            </Text>
           </Pressable>
-        ) : null}
-
-        {/* Slim subtle loading strip when fetching an uncached month (zero freeze feel) */}
-        {isSwitchingMonth ? (
+        ) : isSwitchingMonth ? (
           <View style={[styles.loadingStrip, { backgroundColor: colors.primarySoft, borderColor: colors.bannerTealBorder }]}>
             <ActivityIndicator size={12} color={colors.primary} />
             <Text style={[styles.loadingStripText, { color: colors.primaryDark }]}>
@@ -1427,6 +1463,16 @@ const createStyles = (Colors: ThemeColors) => StyleSheet.create({
     borderColor: Colors.dangerBorder,
   },
   errorText: { fontSize: 12.5, fontWeight: '600', color: Colors.danger, flex: 1 },
+  
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+  },
+  offlineText: { fontSize: 12.5, fontWeight: '600', flex: 1 },
 
   heroCard: {
     borderRadius: 26,
